@@ -25,7 +25,13 @@
   H.text = (ctx, str, x, y, size, color, opt) => {
     opt = opt || {}; ctx.save(); ctx.fillStyle = color; ctx.font = H.font(size, opt.weight, opt.mono);
     ctx.textAlign = opt.align || 'left'; ctx.textBaseline = opt.baseline || 'alphabetic';
-    if (opt.shadow) { ctx.shadowColor = opt.shadow; ctx.shadowBlur = opt.shadowBlur || 24; }
+    // shadow 可能是 'accent' / 'ink' 这类关键字，canvas 不认识，必须换成真实颜色，
+    // 否则阴影整个失效——这就是「强调色」参数调了没反应的原因。
+    if (opt.shadow) {
+      let sc = opt.shadow;
+      if (typeof sc === 'string' && !/^#|^rgb|^hsl/.test(sc)) sc = H.color(sc, opt.env || { theme: 'dark' });
+      ctx.shadowColor = sc; ctx.shadowBlur = opt.shadowBlur || 24;
+    }
     const lines = String(str == null ? '' : str).split('\n');
     const lh = opt.lineHeight || size * 1.35;
     lines.forEach((ln, i) => ctx.fillText(ln, x, y + i * lh));
@@ -51,9 +57,19 @@
     if (L.glow) { ctx.shadowColor = acc; ctx.shadowBlur = L.glow; }
     switch (L.type) {
       case 'panel': {
+        // 支持 rotate：绕自身中心旋转，用来做带倾斜角度的浮屏。
+        const deg = Number(L.rotate) || 0;
+        const rotated = deg !== 0;
+        if (rotated) {
+          ctx.save();
+          ctx.translate(x + w / 2, y + h / 2);
+          ctx.rotate((deg * Math.PI) / 180);
+          ctx.translate(-(x + w / 2), -(y + h / 2));
+        }
         H.rr(ctx, x, y, w, h, L.r == null ? 18 : L.r);
         ctx.fillStyle = H.color(L.fill || 'panel', env); ctx.fill();
         if (L.stroke !== false) { ctx.lineWidth = L.lw || 2; ctx.strokeStyle = L.strokeColor ? H.color(L.strokeColor, env) : H.color('faint', env); ctx.stroke(); }
+        if (rotated) ctx.restore();
         break;
       }
       case 'line': {
@@ -66,7 +82,10 @@
         const str = String(L.text == null ? '' : L.text);
         const lines = maxW ? str.split('\n').flatMap(s => H.wrap(ctx, s, maxW, size, L.weight)) : str.split('\n');
         const lh = L.lineHeight || size * 1.3;
-        lines.forEach((ln, i) => H.text(ctx, ln, x, y + i * lh, size, col, { weight: L.weight, align: L.align, mono: L.mono, shadow: L.shadow, shadowBlur: L.shadowBlur, lineHeight: lh }));
+        // shadow 可能是颜色值，也可能是 'accent' 这类关键字。
+        // 直接传给 canvas 的话关键字不是合法颜色，阴影会整个失效，所以这里先解析。
+        const shadowColor = L.shadow ? H.color(L.shadow === 'accent' ? 'accent' : L.shadow, env) : null;
+        lines.forEach((ln, i) => H.text(ctx, ln, x, y + i * lh, size, col, { weight: L.weight, align: L.align, mono: L.mono, shadow: shadowColor, shadowBlur: L.shadowBlur, lineHeight: lh, env }));
         break;
       }
       case 'words': {
@@ -159,7 +178,10 @@
       case 'terminal': {
         H.rr(ctx, x, y, w, h, 12); ctx.fillStyle = '#0a0e16'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = H.color('faint', env); ctx.stroke();
         ['#ff6a45', '#f5c451', '#5ad48a'].forEach((c, i) => { ctx.beginPath(); ctx.arc(x + 26 + i * 22, y + 24, 6, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill(); });
-        (L.lines || []).forEach((ln, i) => { const la = H.clamp((lt - i * .18) / .35, 0, 1); ctx.save(); ctx.globalAlpha *= la; H.text(ctx, ln, x + 26, y + 66 + i * 34, 20, i === 0 ? acc : '#a8b6cc', { mono: true, weight: 500 }); ctx.restore(); });
+        // 打字速度：cps 越大每行出现得越快。原来写死 .18，参数调了没反应。
+        const cps = Number(L.cps) > 0 ? Number(L.cps) : 26;
+        const step = H.clamp(26 / cps, 0.03, 0.9);
+        (L.lines || []).forEach((ln, i) => { const la = H.clamp((lt - i * step) / 0.35, 0, 1); ctx.save(); ctx.globalAlpha *= la; H.text(ctx, ln, x + 26, y + 66 + i * 34, 20, i === 0 ? acc : '#a8b6cc', { mono: true, weight: 500 }); ctx.restore(); });
         break;
       }
       case 'checklist': {
@@ -263,7 +285,18 @@
   function def(store, id, name, group, desc, dur, defaults, controls, layers) {
     store[id] = {
       name, group, description: desc, duration: dur, defaults, controls,
-      draw(ctx, t, p, env) { render(ctx, t, Object.assign({}, defaults, p || {}), env, dur, layers); },
+      draw(ctx, t, p, env) {
+        const length = Number(p && p.__duration);
+        const merged = Object.assign({}, defaults, p || {});
+        // 卡片自己的 theme / accent 要真的生效：
+        // theme 决定 ink/muted/faint/panel 这一套取色；
+        // accent 决定强调色和发光色。原版只读外部 env，导致这两个参数调了没反应。
+        const patch = {};
+        if (merged.theme && merged.theme !== (env && env.theme)) patch.theme = merged.theme;
+        if (merged.accent && merged.accent !== (env && env.accent)) patch.accent = merged.accent;
+        const envUse = Object.keys(patch).length ? Object.assign({}, env, patch) : env;
+        render(ctx, t, merged, envUse, Number.isFinite(length) && length > 0 ? length : dur, layers);
+      },
     };
   }
 
@@ -273,10 +306,11 @@
     [TXT('chapters', '章节与时间点'), COL('accent', '强调色'), SEL('theme', '底色', ['dark', 'light'])],
     (p, e) => {
       const rows = String(p.chapters).split('|').map(s => s.trim());
+      // 标签只画一遍：交给 progress 的 marks 统一画在进度条上方。
+      // 这里不要再额外加 text 图层，否则同一个标签会画两次，出现重影。
       return [
         L('panel', { x: 90, y: 900, w: 1740, h: 92, r: 16, fill: 'panel' }),
         L('progress', { x: 130, y: 968, w: 1660, height: 8, delay: .1, speed: 5, marks: rows.map(r => ({ t: Math.min(.98, (Number(r.split(/\s+/).pop()) || 0) / 6), label: r.split(/\s+/)[0] })) }),
-        ...rows.map((r, i) => L('text', { x: 130 + i * (1660 / rows.length), y: 938, size: 22, text: r.split(/\s+/)[0], color: 'muted', delay: .2 + i * .12, rise: 10, weight: 500 })),
       ];
     });
 
@@ -574,30 +608,107 @@
     [NUM('value', '数值', 0, 100, .1), NUM('max', '满值', 1, 1000, 1), TXT('label', '说明'), TXT('kicker', '小标签')],
     (p, e) => [L('panel', { x: 600, y: 180, w: 720, h: 720, r: 28, fill: 'panel' }), L('pill', { x: 652, y: 226, text: p.kicker, size: 22 }), L('ring', { x: 690, y: 280, w: 540, h: 540, value: p.value, max: p.max, label: p.label, unit: '%', ticks: 100, delay: .1, speed: 2 })]);
 
-  def(SH, 'showcase:growth-curve', '增长曲线 · 扩展示例', '数据表达', '折线带节点标注，右上角给出终值。', 6,
-    { title: '复用次数逐月变化', values: '12|20|18|34|41|58|72|91' },
-    [TXT('title', '标题'), TXT('values', '数值，用竖线分隔')],
-    (p, e) => { const v = String(p.values).split('|').map(Number), m = Math.max(...v, 1); return [L('panel', { x: 130, y: 180, w: 1660, h: 720, r: 24, fill: 'panel' }), L('grid', { x: 200, y: 250, w: 1520, h: 540, step: 70 }), L('text', { x: 180, y: 270, size: 38, text: p.title, weight: 600, delay: .1 }), L('curve', { points: v.map((n, i) => [220 + i * (1480 / (v.length - 1)), 760 - n / m * 480]), delay: .2, speed: 2.4 }), L('counter', { x: 1400, y: 320, num: v.at(-1), size: 78, delay: 1.2 })]; });
+  def(SH, 'showcase:terminal-3d', '代码画画 · 扩展示例', '过程表达', '从终端打字到画布成形，一张卡讲完一个过程。', 7,
+    { theme: 'dark', file: 'idea → canvas', lines: '$ 把想法写成画面\n$ 每一帧都算出来\n✓ 完成', cps: 26, accent: '#75c9fa' },
+    [TXT('file', '文件标题'), TXT('lines', '终端行'), NUM('cps', '打字速度', 5, 80, 1), COL('accent', '强调色')],
+    (p, e) => {
+      const lines = String(p.lines).split('\n');
+      return [
+        L('terminal', { x: 260, y: 210, w: 1400, h: 560, lines, cps: p.cps, delay: .1 }),
+        L('text', { x: 260, y: 176, size: 26, text: p.file, color: 'muted', mono: true, delay: .05 }),
+        L('panel', { x: 260, y: 800, w: 1400, h: 8, r: 4, fill: 'panel' }),
+        L('progress', { x: 260, y: 800, w: 1400, height: 8, delay: .3, speed: 5 }),
+        L('text', { x: 960, y: 880, size: 24, text: 'TERMINAL → CANVAS', color: 'faint', align: 'center', mono: true, delay: .8 }),
+      ];
+    });
 
-  def(SH, 'showcase:constellation', '星点连线 · 扩展示例', '关系表达', '多个节点围绕中心旋转并连成关系网。', 6,
-    { title: '内容关系网', dots: 9 },
-    [TXT('title', '标题'), NUM('dots', '节点数', 3, 16, 1)],
-    (p, e) => [L('panel', { x: 160, y: 160, w: 1600, h: 760, r: 24, fill: 'panel' }), L('text', { x: 210, y: 250, size: 40, text: p.title, weight: 600, delay: .1 }), L('orbit', { x: 460, y: 300, w: 1000, h: 560, radius: 160, rings: 3, dots: p.dots, speed: .8, delay: .2 }), L('particles', { x: 460, y: 300, w: 1000, h: 560, count: 40, radius: 230, delay: .4 })]);
+  def(SH, 'showcase:ecosystem-hub', '生态连接图 · 扩展示例', '关系表达', '节点依次接入中心，让复杂关系一眼可读。', 6.5,
+    { theme: 'dark', hub: '创作', hubSub: 'CREATIVE HUB', icons: '01,灵感|02,脚本|03,画面|04,声音|05,动效|06,成片', accent: '#efac63' },
+    [TXT('hub', '中心词'), TXT('hubSub', '副标题'), TXT('icons', '节点，编号,名称'), COL('accent', '强调色')],
+    (p, e) => {
+      const nodes = String(p.icons).split('|').map((s, i) => { const [num, name] = s.split(','); return { num: num || String(i + 1).padStart(2, '0'), name: name || s }; });
+      const cx = 960, cy = 560;
+      const items = [
+        L('panel', { x: 700, y: 420, w: 520, h: 280, r: 28, fill: 'panel' }),
+        L('badge', { x: cx, y: cy - 40, text: '◆', r: 44, delay: .1 }),
+        L('text', { x: cx, y: cy + 40, size: 64, text: p.hub, align: 'center', weight: 700, delay: .2 }),
+        L('text', { x: cx, y: cy + 90, size: 20, text: p.hubSub, align: 'center', color: 'faint', mono: true, delay: .3 }),
+      ];
+      nodes.forEach((n, i) => {
+        const ang = -Math.PI / 2 + (i / nodes.length) * Math.PI * 2;
+        const r = 380, x = cx + Math.cos(ang) * r, y = cy + Math.sin(ang) * r;
+        items.push({ type: 'line', x: cx, y: cy, w: Math.cos(ang) * (r - 60), h: Math.sin(ang) * (r - 60), lw: 2, strokeColor: 'accent', alpha: .5, delay: .35 + i * .1 });
+        items.push(L('panel', { x: x - 100, y: y - 34, w: 200, h: 68, r: 14, fill: 'panel2', delay: .45 + i * .1, strokeColor: 'accent' }));
+        items.push(L('text', { x: x - 86, y: y + 6, size: 18, text: n.num, color: 'faint', mono: true, delay: .5 + i * .1 }));
+        items.push(L('text', { x: x - 50, y: y + 8, size: 26, text: n.name, weight: 600, delay: .55 + i * .1 }));
+      });
+      return items;
+    });
 
-  def(SH, 'showcase:flow-timeline', '流动时间线 · 扩展示例', '流程表达', '光点沿轴流动，四个节点依次点亮。', 6,
-    { title: '内容流动', steps: '字幕|编排|微调|导出' },
-    [TXT('title', '标题'), TXT('steps', '节点，用竖线分隔')],
-    (p, e) => { const it = String(p.steps).split('|'); return [L('panel', { x: 120, y: 320, w: 1680, h: 440, r: 24, fill: 'panel' }), L('text', { x: 180, y: 420, size: 40, text: p.title, weight: 600, delay: .1 }), L('progress', { x: 200, y: 600, w: 1480, height: 12, delay: .2, speed: 3, marks: it.map((s, i) => ({ t: (i + .5) / it.length, label: s })) }), L('scan', { x: 200, y: 480, w: 1480, h: 130, speed: 90, delay: .3 })]; });
+  def(SH, 'showcase:demo-tour', '巡览运镜 · 扩展示例', '镜头语言', '浮屏倾斜、逐站推近，演示产品时更有镜头语言。', 9,
+    { theme: 'dark', tourTitle: '一张卡，带你看懂', stopNames: '全景|看见工作台\n编排|组织动效\n精修|调整细节\n完成|回到全局', accent: '#ff7957', tilt: 9 },
+    [TXT('tourTitle', '标题'), TXT('stopNames', '停留点，每行一站'), NUM('tilt', '倾斜角度', 0, 30, 1), COL('accent', '强调色')],
+    (p, e) => {
+      const stops = String(p.stopNames).split('\n').map(s => { const [name, sub] = s.split('|'); return { name: name || s, sub: sub || '' }; });
+      const items = [
+        L('grid', { x: 60, y: 60, w: 1800, h: 960, step: 90 }),
+        L('text', { x: 140, y: 190, size: 52, text: p.tourTitle, weight: 700, delay: .1 }),
+      ];
+      // 一块带透视感的浮屏，按倾斜参数旋转。
+      // tilt 是角度，0 表示正放，数值越大倾得越明显。
+      const tilt = Number(p.tilt);
+      const deg = Number.isFinite(tilt) ? tilt : 9;
+      items.push({
+        type: 'panel', x: 520, y: 300, w: 880, h: 500, r: 18, fill: 'panel', delay: .2,
+        rotate: deg,
+      });
+      items.push(L('scan', { x: 520, y: 300, w: 880, h: 500, speed: 120, delay: .3 }));
+      items.push(L('focus', { x: 520, y: 300, w: 880, h: 500, len: 46, delay: .35 }));
+      stops.forEach((s, i) => {
+        const active = i;
+        items.push(L('badge', { x: 1500, y: 340 + i * 120, text: String(i + 1), r: 24, delay: .4 + i * .15 }));
+        items.push(L('text', { x: 1460, y: 350 + i * 120, size: 24, text: s.name, align: 'right', weight: 600, delay: .45 + i * .15 }));
+        items.push(L('text', { x: 1460, y: 384 + i * 120, size: 18, text: s.sub, align: 'right', color: 'muted', delay: .5 + i * .15 }));
+      });
+      return items;
+    });
 
-  def(SH, 'showcase:marker-highlight', '马克笔高亮 · 扩展示例', '重点表达', '一道粗笔刷从左往右扫过重点词。', 5,
-    { text: '改一个字就行', color: '#f5c451' },
-    [TXT('text', '重点文字'), COL('color', '笔刷颜色')],
-    (p, e) => [L('panel', { x: 160, y: 380, w: 1600, h: 320, r: 20, fill: 'panel' }), L('text', { x: 220, y: 560, size: 84, text: p.text, weight: 700, delay: .1 }), { type: 'panel', x: 214, y: 476, w: 1500, h: 100, r: 8, fill: p.color, alpha: .34, delay: .45, in: .8 }]);
+  def(SH, 'showcase:stair-bars', '阶梯数据柱 · 扩展示例', '数据表达', '逐档生长、末档强调，适合呈现差距和趋势。', 6.5,
+    { theme: 'dark', kicker: 'PROGRESS / 示例数据', title: '把成长\n变得可见', vals: '28|56|92', labels: '起点|推进|突破', colors: '#495465|#e8916b|#ff4d2e', accent: '#ff4d2e' },
+    [TXT('kicker', '小标签'), TXT('title', '标题'), TXT('vals', '数值'), TXT('labels', '标签'), COL('accent', '强调色')],
+    (p, e) => {
+      const vals = String(p.vals).split('|').map(Number);
+      const labels = String(p.labels).split('|');
+      const max = Math.max(...vals, 1);
+      const items = [
+        L('pill', { x: 160, y: 220, text: p.kicker, size: 20 }),
+        L('text', { x: 160, y: 380, size: 88, text: String(p.title).replace(/\*/g, ''), weight: 700, delay: .15, lineHeight: 104, maxW: 1400 }),
+      ];
+      const baseY = 860, barW = 220, gap = 100;
+      vals.forEach((v, i) => {
+        const h = (v / max) * 420;
+        const x = 380 + i * (barW + gap);
+        const last = i === vals.length - 1;
+        items.push({ type: 'panel', x, y: baseY - h * 0 + 0, w: barW, h: 0, r: 10, fill: 'panel' });
+        items.push({ type: 'panel', x, y: baseY - h, w: barW, h: h, r: 10, fill: last ? 'accent' : 'panel2', alpha: last ? .9 : 1, delay: .3 + i * .25, in: .7 });
+        items.push(L('text', { x: x + barW / 2, y: baseY - h - 24, size: 40, text: String(v), align: 'center', weight: 700, mono: true, color: last ? 'accent' : 'ink', delay: .45 + i * .25 }));
+        items.push(L('text', { x: x + barW / 2, y: baseY + 44, size: 24, text: labels[i] || '', align: 'center', color: 'muted', delay: .5 + i * .25 }));
+      });
+      items.push(L('line', { x: 340, y: baseY, w: 1240, h: 0, lw: 2, delay: .2 }));
+      return items;
+    });
 
-  def(SH, 'showcase:neon-trace', '霓虹描边 · 扩展示例', '文字表达', '文字轮廓被霓虹光逐段描出。', 6,
-    { text: '叠光', accent: '#ff6a45' },
-    [TXT('text', '文字'), COL('accent', '强调色')],
-    (p, e) => [L('grid', { x: 80, y: 80, w: 1760, h: 920, step: 70 }), L('text', { x: 960, y: 580, size: 200, text: p.text, align: 'center', weight: 700, color: 'faint', delay: .1, shadow: 'accent', shadowBlur: 40 }), L('orbit', { x: 560, y: 260, w: 800, h: 560, radius: 230, rings: 2, dots: 6, speed: .9, delay: .2 }), L('particles', { x: 560, y: 260, w: 800, h: 560, count: 28, radius: 260, delay: .5 })]);
+  def(SH, 'showcase:quote-cite', '金句引用 · 扩展示例', '金句表达', '引文、作者、来源分层出现，适合沉稳的信息节奏。', 6,
+    { theme: 'dark', tag: '创作笔记', quote: '让复杂的事情，\n有清楚的表达。', author: 'OVERLAY STUDIO', source: '创作笔记 · 演示文案', sourceLabel: 'SOURCE', accent: '#ff4d2e' },
+    [TXT('tag', '标签'), TXT('quote', '引文'), TXT('author', '作者'), TXT('source', '来源'), COL('accent', '强调色')],
+    (p, e) => [
+      L('pill', { x: 200, y: 300, text: p.tag, size: 22 }),
+      L('text', { x: 200, y: 560, size: 86, text: p.quote, weight: 700, delay: .2, lineHeight: 116, maxW: 1400 }),
+      L('line', { x: 200, y: 700, w: 520, h: 0, lw: 4, strokeColor: 'accent', delay: .7 }),
+      L('badge', { x: 240, y: 800, text: String(p.author || 'O').slice(0, 1), r: 34, delay: .85 }),
+      L('text', { x: 300, y: 796, size: 28, text: p.author, weight: 600, delay: .9 }),
+      L('text', { x: 300, y: 830, size: 20, text: p.sourceLabel + ' · ' + p.source, color: 'faint', mono: true, delay: 1 }),
+    ]);
 
   /* ═════ B1–B4 原生文字场景（MotionGit 385712 等价重建） ═════ */
   const nativeLayer = (id, name, desc, dur, defaults, controls, layers) => def(NA, id, name, '科技场景', desc, dur, defaults, controls, layers);
@@ -649,6 +760,45 @@
       L('stamp', { x: 1080, y: 640, w: 640, h: 180, text: p.action, size: 52, rotate: -.05, delay: .7 }),
       L('line', { x: 160, y: 600, w: 900, h: 0, lw: 4, strokeColor: 'accent', delay: .55 }),
     ]);
+
+  /* ═════ 原版另外 23 组场景：网页画布只给明确占位 ═════
+     这些场景的真实画面依赖桌面版的媒体素材与原生渲染引擎（Python 合成 + 无头 Chrome 逐帧），
+     纯网页里没有对应实现。为避免「加进去却是一片空白」这种假象，这里画一块写清状况的牌子：
+     说明它能在桌面版渲染真实画面、当前网页只作编排。导出时按原格式交给桌面版即可出片。
+     名称来自原版 /api/agent/catalog 的 scope=scene，不猜。 */
+  const PLACEHOLDER_SCENES = [
+    ['A', '倾斜悬浮缩略图墙'], ['B', '节拍切换作品快闪'], ['C', '密集图格加速展开'],
+    ['D', '流程分屏消散卡'], ['F', '双段作品轮播窗'],
+    ['S01', '漂浮卡群标题开场'], ['S02', '作品叠放与评价签'], ['S03', '光点描线数字翻页'],
+    ['S04', '红字强调与环形连线'], ['S05', '文件分层闪光确认'], ['S06', '素材立方与圆环聚焦'],
+    ['S07', '蓝底关键词分类阵列'], ['S08', '网格扫描碎片落印'], ['S09', '竖屏记录光线擦场'],
+    ['S10', '曲折路径直线抵达'], ['S11', '四向节点环绕图'], ['S12', '多轨收拢单线进度'],
+    ['S13', '文件三步倒计时'], ['S14', '屏幕放大双条对照'], ['S15', '参数面板曲线关联'],
+    ['S16', '命令窗口版本递进'], ['S17', '光点呼应双句收束'], ['END', '品牌资料页收尾'],
+  ];
+  const meta = (window.LumaData && window.LumaData.nativeGroups) || [];
+  PLACEHOLDER_SCENES.forEach(([id, name], idx) => {
+    if (NA[id]) return;
+    const g = meta.find(x => x.id === id) || {};
+    const dur = Math.max(4.3, Number(((g.end || 0) - (g.start || 0)).toFixed(2)) || 6);
+    nativeLayer(id, name, '原版科技场景 · 网页画布显示占位，导出后由桌面版渲染真实画面。', dur,
+      { note: name, fields: '网页侧可编排时间与顺序；画面由桌面版出片' },
+      [TXT('note', '场景名称（只读占位，画面由桌面版渲染）')],
+      (p, e) => {
+        const t = idx * 0.1;
+        return [
+          L('grid', { x: 60, y: 60, w: 1800, h: 960, step: 80 }),
+          L('scan', { x: 60, y: 60, w: 1800, h: 960, speed: 110, delay: .1 }),
+          L('pill', { x: 480, y: 190, text: '原版场景 · 占位', size: 22, delay: .1 }),
+          L('text', { x: 960, y: 470, size: 92, text: id, align: 'center', weight: 700, delay: .15, mono: true, shadow: 'accent', shadowBlur: 36 }),
+          L('text', { x: 960, y: 560, size: 44, text: name, align: 'center', weight: 600, delay: .3 }),
+          L('line', { x: 560, y: 610, w: 800, h: 0, lw: 3, delay: .45 }),
+          L('text', { x: 960, y: 700, size: 26, text: '网页只做编排 · 真实画面由桌面版逐帧渲染', align: 'center', color: 'muted', delay: .6 }),
+          L('text', { x: 960, y: 760, size: 22, text: '时长 ' + dur + 's · 字段 ' + (g.fieldCount || 0) + ' 个 · 媒体位 ' + (g.mediaCount || 0) + ' 个', align: 'center', color: 'faint', mono: true, delay: .7 }),
+          L('ticks', { x: 1740, y: 300, h: 460, count: 20, delay: .3 + t, speed: 2 }),
+        ];
+      });
+  });
 
   window.CardRenderers = R;
   window.ShowcaseRenderers = SH;

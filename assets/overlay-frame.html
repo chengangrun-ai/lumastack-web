@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>叠光 · 动效卡叠层渲染</title>
+<!--
+  这个页面不给人看，是给本机出片服务用的。
+
+  服务端流程：
+    1. 打开本页（背景透明）
+    2. setCards(卡片列表)
+    3. 逐帧 drawAt(t)，每帧截一张透明 PNG
+    4. 用 ffmpeg 把 PNG 序列叠到场景成片上
+
+  绘制逻辑必须和工作台里的 drawFrame 一致，否则叠出来的位置会偏。
+  工作台那一份在 assets/app.js：按 c.start <= t < c.end 挑出活跃的卡，
+  按顺序画，并把 __duration 传给卡片（卡片靠它算进出场时长）。
+-->
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; width: 1920px; height: 1080px; overflow: hidden; }
+  #stage { display: block; width: 1920px; height: 1080px; }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1920" height="1080"></canvas>
+
+<script src="./bundle.js"></script>
+<script src="./assets-bundle.js"></script>
+<script src="./cards.js"></script>
+<script>
+(function () {
+  'use strict';
+  var W = 1920, H = 1080;
+  var cv = document.getElementById('stage');
+  var ctx = cv.getContext('2d');
+  var CARDS = window.CardRenderers || {};
+  var cards = [];
+  var errors = [];
+
+  // 和工作台保持一致的画布环境
+  function env() {
+    return {
+      W: W, H: H,
+      theme: 'dark',
+      accent: '#339cff',
+      orange: '#ff6a45',
+      helper: window.CardHelpers || {},
+    };
+  }
+
+  /* 设置要画的卡。服务端在开始逐帧之前调一次。
+     cards: [{ kind, start, end, params }] */
+  window.setCards = function (list) {
+    cards = (list || []).filter(function (c) { return c && CARDS[c.kind]; });
+    return { ok: true, count: cards.length, skipped: (list || []).length - cards.length };
+  };
+
+  /* 画第 t 秒的画面。透明背景——不铺任何底色。 */
+  window.drawAt = function (t) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, W, H);          // 关键：清成全透明，不是填黑
+    var e = env();
+    var active = cards.filter(function (c) { return t >= c.start && t < c.end; });
+    for (var i = 0; i < active.length; i++) {
+      var c = active[i];
+      var def = CARDS[c.kind];
+      if (!def) continue;
+      ctx.save();
+      try {
+        def.draw(ctx, t - c.start, Object.assign({}, c.params || {}, { __duration: c.end - c.start }), e);
+      } catch (err) {
+        errors.push({ kind: c.kind, message: String(err && err.message || err).slice(0, 120) });
+      }
+      ctx.restore();
+    }
+    return { ok: true, active: active.length };
+  };
+
+  /* 一帧里有没有内容。服务端用它跳过完全空白的帧，省时间。 */
+  window.isBlank = function () {
+    var d = ctx.getImageData(0, 0, W, H).data;
+    for (var i = 3; i < d.length; i += 4 * 97) { if (d[i] > 2) return false; }
+    return true;
+  };
+
+  window.getErrors = function () { return errors.slice(0, 8); };
+  window.describe = function () {
+    return { w: W, h: H, cards: Object.keys(CARDS).length, helpers: !!window.CardHelpers };
+  };
+
+  // 服务端会等这个
+  window.CONSUMER_READY = Promise.resolve();
+})();
+</script>
+</body>
+</html>

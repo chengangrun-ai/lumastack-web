@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>媒体存储手动验证</title>
+</head>
+<body>
+  <h1>媒体存储手动验证</h1>
+  <p>点击按钮后，页面生成一个小文件，依次检查保存、读取和删除。</p>
+  <button id="run" type="button">开始验证</button>
+  <pre id="result" role="status" aria-live="polite"></pre>
+  <script src="./media-storage.js"></script>
+  <script>
+    'use strict';
+    const button = document.getElementById('run');
+    const output = document.getElementById('result');
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      output.textContent = '正在验证…';
+      let id = null;
+      try {
+        const sample = new Blob(['luma-media-test'], { type: 'image/png' });
+        const file = new File([sample], 'luma-test.png', { type: sample.type });
+        const saved = await window.LumaMediaStore.put(file);
+        id = saved.id;
+        if (!id || saved.name !== file.name || saved.size !== file.size ||
+            saved.type !== file.type || saved.kind !== 'image') {
+          throw new Error('保存后的文件信息不匹配。');
+        }
+        const restored = await window.LumaMediaStore.get(id);
+        if (!(restored instanceof Blob) || restored.size !== file.size ||
+            restored.type !== file.type || await restored.text() !== await sample.text()) {
+          throw new Error('读取结果与生成的内容不匹配。');
+        }
+        await window.LumaMediaStore.remove(id);
+        if (await window.LumaMediaStore.get(id) !== null) {
+          throw new Error('删除后仍能读取到记录。');
+        }
+        id = null;
+        output.textContent = '通过：保存、读取、删除及删除后查询。';
+      } catch (error) {
+        let cleanup = '';
+        if (id) {
+          try { await window.LumaMediaStore.remove(id); }
+          catch (cleanupError) { cleanup = '\n清理验证记录失败：' + cleanupError.message; }
+        }
+        output.textContent = '验证失败：' + (error && error.message ? error.message : String(error)) + cleanup;
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

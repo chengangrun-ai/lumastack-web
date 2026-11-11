@@ -1,0 +1,2197 @@
+{
+  "chapter-bar": {
+    "name": "全片章节导航条",
+    "description": "常驻章节导航 · 顶部全程在场的本期地图",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "chapters",
+        "label": "章节表(名称 起始秒,| 分隔)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "showProgress",
+        "label": "显示进度",
+        "type": "toggle",
+        "required": false
+      },
+      {
+        "key": "progMode",
+        "label": "进度形态",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "fill",
+          "line"
+        ]
+      },
+      {
+        "key": "progAccent",
+        "label": "进度色(默认跟随强调色)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "",
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "progAlpha",
+        "label": "进度色透明度",
+        "type": "range",
+        "required": false,
+        "min": 0.1,
+        "max": 1,
+        "step": 0.05
+      },
+      {
+        "key": "hideAt",
+        "label": "隐藏时段(绝对秒,如 119.11-139.064;多段用 | 分隔)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "pin-board": {
+    "name": "右侧要点浮签",
+    "description": "要点钉板 · 讲过的要点逐条钉在角落,全程不消失",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "top-right",
+          "top-left"
+        ]
+      },
+      {
+        "key": "title",
+        "label": "章节标题(可空)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "subtitle",
+        "label": "强调副题(可空)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "items",
+        "label": "要点(| 分隔,逐条落钉)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "times",
+        "label": "每条落钉秒(| 分隔,踩台词开口;空 = 按下面匀速落)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "stepMs",
+        "label": "每条落钉间隔(没填 times 时用)",
+        "type": "range",
+        "required": false,
+        "min": 1000,
+        "max": 15000,
+        "step": 250
+      },
+      {
+        "key": "accent",
+        "label": "强调色(副题)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "caption-track": {
+    "name": "双语逐词字幕",
+    "description": "常驻双语字幕 · 中文主行 + 英文小字 + 关键词点亮",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "lines",
+        "label": "字幕表(起始|结束|中文|英文,一行一条)",
+        "type": "textarea",
+        "required": false
+      },
+      {
+        "key": "font",
+        "label": "字幕字体(assets/fonts 家族名,空=跟全局)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "showEn",
+        "label": "英文小字行",
+        "type": "toggle",
+        "required": false
+      },
+      {
+        "key": "strokeOn",
+        "label": "描边(开/关)",
+        "type": "toggle",
+        "required": false
+      },
+      {
+        "key": "strokeW",
+        "label": "描边宽度",
+        "type": "range",
+        "required": false,
+        "min": 1,
+        "max": 8,
+        "step": 0.5
+      },
+      {
+        "key": "strokeColor",
+        "label": "描边颜色(取色器带吸管)",
+        "type": "color",
+        "required": false
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "stat-proof": {
+    "name": "带出处数字证据卡",
+    "description": "数字实证 · 巨号滚动计数 + 双语注脚",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "left",
+          "right",
+          "center",
+          "top-left",
+          "top-right"
+        ]
+      },
+      {
+        "key": "kicker",
+        "label": "顶部 kicker(英文等宽)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "kickerZh",
+        "label": "kicker 中文小注",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "value",
+        "label": "目标数字(可带小数)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "prefix",
+        "label": "数字前缀(+/¥)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "suffix",
+        "label": "数字后缀(+/%)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "footEn",
+        "label": "注脚(英文等宽)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "footZh",
+        "label": "注脚(中文)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "countMs",
+        "label": "计数时长(卡点用)",
+        "type": "range",
+        "required": false,
+        "min": 400,
+        "max": 5000,
+        "step": 100
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "ring-metric": {
+    "name": "注水百分比圆环",
+    "description": "指标环 · 圆环进度 + 数字滚动",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "right",
+          "left",
+          "center"
+        ]
+      },
+      {
+        "key": "kicker",
+        "label": "小标签",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "value",
+        "label": "数值",
+        "type": "range",
+        "required": false,
+        "min": 0,
+        "max": 100,
+        "step": 0.1
+      },
+      {
+        "key": "max",
+        "label": "满值(算比例)",
+        "type": "range",
+        "required": false,
+        "min": 1,
+        "max": 1000,
+        "step": 1
+      },
+      {
+        "key": "decimals",
+        "label": "小数位",
+        "type": "range",
+        "required": false,
+        "min": 0,
+        "max": 2,
+        "step": 1
+      },
+      {
+        "key": "unit",
+        "label": "单位",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "label",
+        "label": "说明文字",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "环色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "odometer": {
+    "name": "滚动数码计数牌",
+    "description": "翻牌计数器 · 每位数字滚轮到位",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "center",
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "kicker",
+        "label": "小标签(可空)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "value",
+        "label": "数值(整数)",
+        "type": "range",
+        "required": false,
+        "min": 0,
+        "max": 99999,
+        "step": 1
+      },
+      {
+        "key": "unit",
+        "label": "单位",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "label",
+        "label": "说明(可空)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "单位颜色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "rank-bars": {
+    "name": "横向排名数据条",
+    "description": "数据排名条 · 条形生长 + 数值滚动",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "title",
+        "label": "小标题",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "rows",
+        "label": "数据(名称,数值 用 | 分隔)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "suffix",
+        "label": "后缀单位",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "第一名强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "growth-curve": {
+    "name": "递进增长折线图",
+    "description": "增长曲线 · 平滑曲线动画画出+渐变面积,峰值滚动计数",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "left",
+          "center",
+          "right"
+        ]
+      },
+      {
+        "key": "kicker",
+        "label": "顶部 kicker(英文等宽)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "kickerZh",
+        "label": "kicker 中文小注",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "points",
+        "label": "数据点(标签 数值,| 分隔)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "unit",
+        "label": "峰值单位(张/条/万)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "drawMs",
+        "label": "曲线画完时长(卡点用)",
+        "type": "range",
+        "required": false,
+        "min": 600,
+        "max": 5000,
+        "step": 100
+      },
+      {
+        "key": "caption",
+        "label": "右下小注(数据口径/出处)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "强调色(曲线/面积)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "focus",
+        "label": "大字标哪个点(精修版)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "last",
+          "max"
+        ]
+      },
+      {
+        "key": "delta",
+        "label": "大字旁显示首尾倍数(精修版)",
+        "type": "toggle",
+        "required": false
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "versus-card": {
+    "name": "双栏取舍对照卡",
+    "description": "VS 对比卡 · 双卡对撞 + 中央徽章",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "aKicker",
+        "label": "左卡小标",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "aTitle",
+        "label": "左卡标题",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "aSub",
+        "label": "左卡说明",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "aAccent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "bKicker",
+        "label": "右卡小标",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "bTitle",
+        "label": "右卡标题",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "bSub",
+        "label": "右卡说明",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "winner",
+        "label": "强调哪边",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "a",
+          "b",
+          "none"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "quote-lockup": {
+    "name": "引文聚焦定格卡",
+    "description": "金句定格卡 · 逐行揭示后定格",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "side",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "quote",
+        "label": "金句(用 | 分行)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "author",
+        "label": "署名",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "punch-pill": {
+    "name": "短句胶囊强调条",
+    "description": "金句药丸 · 高亮观点定格弹入",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "bottom",
+          "top-left",
+          "top-right"
+        ]
+      },
+      {
+        "key": "text",
+        "label": "金句文字",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "icon",
+        "label": "圆章图标(emoji 或一两个字,空=对话气泡)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "step-timeline": {
+    "name": "纵向步骤进度卡",
+    "description": "步骤时间线卡 · 章节逐句冒出",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "right",
+          "left"
+        ]
+      },
+      {
+        "key": "title",
+        "label": "标题(*关键词*高亮)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "标题强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "pink",
+          "blue",
+          "teal",
+          "violet"
+        ]
+      },
+      {
+        "key": "steps",
+        "label": "章节(用 | 分隔)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "revealed",
+        "label": "已讲到第几章",
+        "type": "range",
+        "required": false,
+        "min": 0,
+        "max": 6,
+        "step": 1
+      },
+      {
+        "key": "tagZh",
+        "label": "眉标小字(精修版,可空)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "nowZh",
+        "label": "当前章标签(精修版,可空)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "checklist": {
+    "name": "逐项勾选任务单",
+    "description": "步骤打勾 · 流程逐项完成打√",
+    "params": [
+      {
+        "key": "stepMs",
+        "label": "每条间隔(卡点用)",
+        "type": "range",
+        "required": false,
+        "min": 100,
+        "max": 8000,
+        "step": 100
+      },
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "left",
+          "right",
+          "top-left"
+        ]
+      },
+      {
+        "key": "title",
+        "label": "小标题",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "items",
+        "label": "步骤(用 | 分隔)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "checked",
+        "label": "已完成到第几步",
+        "type": "range",
+        "required": false,
+        "min": 0,
+        "max": 8,
+        "step": 1
+      },
+      {
+        "key": "accent",
+        "label": "打勾色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "term-card": {
+    "name": "术语释义讲解卡",
+    "description": "术语解释卡 · 名词 + 一句人话定义",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "right",
+          "left"
+        ]
+      },
+      {
+        "key": "en",
+        "label": "英文/拼音(可空)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "term",
+        "label": "术语",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "def",
+        "label": "一句话定义",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "ui-callout": {
+    "name": "界面框选指示标",
+    "description": "界面标注 · 圈住区域 + 引线 + 标签",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "label",
+        "label": "标签文字",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "ringW",
+        "label": "圈宽",
+        "type": "range",
+        "required": false,
+        "min": 80,
+        "max": 800,
+        "step": 10
+      },
+      {
+        "key": "ringH",
+        "label": "圈高",
+        "type": "range",
+        "required": false,
+        "min": 60,
+        "max": 600,
+        "step": 10
+      },
+      {
+        "key": "side",
+        "label": "标签方向",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "right",
+          "left"
+        ]
+      },
+      {
+        "key": "accent",
+        "label": "标注色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "stepTag",
+        "label": "步骤眉标(精修版)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "auto",
+          "off"
+        ]
+      },
+      {
+        "key": "hlWords",
+        "label": "高亮词,用|分隔,留空=自动高亮英文(精修版)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "blur-text": {
+    "name": "从模糊显现文字",
+    "description": "模糊浮现 · 词块从虚焦中逐个清晰",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "center",
+          "top",
+          "bottom"
+        ]
+      },
+      {
+        "key": "text",
+        "label": "词块(| 分隔,*关键词*)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "staggerMs",
+        "label": "每块间隔",
+        "type": "range",
+        "required": false,
+        "min": 150,
+        "max": 1200,
+        "step": 30
+      },
+      {
+        "key": "accent",
+        "label": "关键词颜色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "type-shift": {
+    "name": "重排聚焦关键句",
+    "description": "排版流 · 草稿错落 → 啪地重排成版式",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "center",
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "lines",
+        "label": "行(| 分隔;*开头=大标,—开头=小字)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "shiftAtMs",
+        "label": "何时重排",
+        "type": "range",
+        "required": false,
+        "min": 800,
+        "max": 4000,
+        "step": 100
+      },
+      {
+        "key": "draftTag",
+        "label": "草稿角标(精修版,留空不显示)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "大标颜色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "entity-chips": {
+    "name": "人物身份浮动签",
+    "description": "实体名牌 · 人物/公司锚定牌,滑入后常驻",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "left",
+          "center",
+          "right"
+        ]
+      },
+      {
+        "key": "chips",
+        "label": "名牌(一行一块:light/dark|名称|身份或EN,最多 3 块)",
+        "type": "textarea",
+        "required": false
+      },
+      {
+        "key": "note",
+        "label": "侧注(上行|下行,写代码/头衔类小字)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "stepMs",
+        "label": "逐块滑入间隔",
+        "type": "range",
+        "required": false,
+        "min": 0,
+        "max": 1500,
+        "step": 100
+      },
+      {
+        "key": "vsText",
+        "label": "两块之间的圆徽章字(精修版,留空不显示)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "点缀色(黑牌身份行)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "focus-card": {
+    "name": "口播侧栏要点框",
+    "description": "人物聚焦运镜 · 口播缩进左框 + 要点逐条弹入",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "bg",
+        "label": "底色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "theme",
+          "cream",
+          "mist",
+          "dark"
+        ]
+      },
+      {
+        "key": "bgLightness",
+        "label": "主题背景深浅(0 深 / 100 浅;浅底请配深字)",
+        "type": "range",
+        "required": false,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "side",
+        "label": "口播缩到哪侧",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "items",
+        "label": "要点(| 分隔,空 = 留白)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "camSrc",
+        "label": "口播视频(烤进导出)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "stepMs",
+        "label": "每条间隔(卡点用)",
+        "type": "range",
+        "required": false,
+        "min": 200,
+        "max": 8000,
+        "step": 100
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "showRing",
+        "label": "显示口播落位框",
+        "type": "toggle",
+        "required": false
+      },
+      {
+        "key": "camDX",
+        "label": "口播框水平移动",
+        "type": "range",
+        "required": false,
+        "min": -1100,
+        "max": 1100,
+        "step": 10
+      },
+      {
+        "key": "camDY",
+        "label": "口播框垂直移动",
+        "type": "range",
+        "required": false,
+        "min": -400,
+        "max": 600,
+        "step": 10
+      },
+      {
+        "key": "camW",
+        "label": "口播框宽",
+        "type": "range",
+        "required": false,
+        "min": 300,
+        "max": 1200,
+        "step": 10
+      },
+      {
+        "key": "camH",
+        "label": "口播框高",
+        "type": "range",
+        "required": false,
+        "min": 300,
+        "max": 1000,
+        "step": 10
+      },
+      {
+        "key": "camSize",
+        "label": "口播框大小(精修版生效)",
+        "type": "range",
+        "required": false,
+        "min": 60,
+        "max": 160,
+        "step": 1
+      },
+      {
+        "key": "eyebrow",
+        "label": "眉题(精修版,留空不显示)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "terminal-3d": {
+    "name": "悬浮命令终端窗",
+    "description": "3D 终端打字机 · 多色逐字打命令",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "center",
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "file",
+        "label": "标题栏文件名",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "lines",
+        "label": "命令行(用 | 分隔;$提示符 -参数 \"字符串\" #注释 ✓成功 ✗失败)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "cps",
+        "label": "打字速度(字/秒)",
+        "type": "range",
+        "required": false,
+        "min": 8,
+        "max": 60,
+        "step": 2
+      },
+      {
+        "key": "lineTimes",
+        "label": "逐行开打秒(|分隔,数量须与行数相同;空=连续打字)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "stamp-slam": {
+    "name": "重击落版标题",
+    "description": "盖章锤砸  一个词从上方砸落,震屏+溅尘",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "center",
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "text",
+        "label": "词",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "shakeMs",
+        "label": "震屏时长",
+        "type": "range",
+        "required": false,
+        "min": 100,
+        "max": 900,
+        "step": 20
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "particle-burst": {
+    "name": "粒子光点爆发字",
+    "description": "粒子爆点  关键数字/词迸发,径向粒子+冲击波+白闪",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "center",
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "text",
+        "label": "中心词/数字",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "burstMs",
+        "label": "爆发时长",
+        "type": "range",
+        "required": false,
+        "min": 300,
+        "max": 1500,
+        "step": 50
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "neon-trace": {
+    "name": "霓虹轮廓描字",
+    "description": "霓虹光绘  描边自己画出来,点亮后电流抖+霓虹呼吸",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "center",
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "text",
+        "label": "词",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "霓虹色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "drawMs",
+        "label": "绘出时长",
+        "type": "range",
+        "required": false,
+        "min": 400,
+        "max": 2000,
+        "step": 50
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "constellation": {
+    "name": "星点连线关系网",
+    "description": "星图连线  节点错峰弹入、连线逐条画出,长成一张关系网",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "center",
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "title",
+        "label": "小标题",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "drawMs",
+        "label": "连线时长",
+        "type": "range",
+        "required": false,
+        "min": 200,
+        "max": 1500,
+        "step": 50
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "flow-timeline": {
+    "name": "横轴节点流转线",
+    "description": "流光时间轴  光点沿线跑过,里程碑逐个点亮弹标签",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "center",
+          "left",
+          "right"
+        ]
+      },
+      {
+        "key": "labels",
+        "label": "里程碑(用 / 分隔,最多 6 个)",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "强调色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "travelMs",
+        "label": "跑完时长",
+        "type": "range",
+        "required": false,
+        "min": 800,
+        "max": 5000,
+        "step": 100
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  },
+  "marker-highlight": {
+    "name": "笔刷扫过高亮字",
+    "description": "关键词马克笔高亮  一句话,重点词被马克笔扫光划亮",
+    "params": [
+      {
+        "key": "theme",
+        "label": "底色(此卡独立生效)",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "key": "position",
+        "label": "落位",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "right",
+          "left"
+        ]
+      },
+      {
+        "key": "text",
+        "label": "文案(*关键词*会划亮)",
+        "type": "textarea",
+        "required": false
+      },
+      {
+        "key": "accent",
+        "label": "马克笔颜色",
+        "type": "select",
+        "required": false,
+        "enum": [
+          "blue",
+          "alert",
+          "orange"
+        ]
+      },
+      {
+        "key": "sweepMs",
+        "label": "扫过时长",
+        "type": "range",
+        "required": false,
+        "min": 200,
+        "max": 1200,
+        "step": 20
+      },
+      {
+        "key": "offsetX",
+        "label": "水平微调",
+        "type": "range",
+        "required": false,
+        "min": -700,
+        "max": 700,
+        "step": 10
+      },
+      {
+        "key": "offsetY",
+        "label": "垂直微调",
+        "type": "range",
+        "required": false,
+        "min": -450,
+        "max": 450,
+        "step": 10
+      }
+    ]
+  }
+}

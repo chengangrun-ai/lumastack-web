@@ -18,6 +18,16 @@
   const CARDS = window.CardRenderers || {};
   const GROUPS = window.CardGroups || [];
   const SHOWCASE = window.ShowcaseRenderers || {};
+  /* 扩展示例和动效卡是同一套接口（name/group/duration/defaults/controls/draw），
+     有些示例在 CARDS 里没有同名条目，导致「加进工程」用不了。
+     这里把缺的补进 CARDS，让 6 个示例都能真正进工程。
+     已有的不覆盖——CARDS 里那份是主版本。 */
+  for (const [key, def] of Object.entries(SHOWCASE)) {
+    const kind = key.replace(/^showcase:/, '');
+    if (!CARDS[kind] && def && typeof def.draw === 'function') {
+      CARDS[kind] = Object.assign({}, def, { showcase: true });
+    }
+  }
   const NATIVE = window.NativeRenderers || {};
   const HELPER = window.CardHelpers || {};
   const ACCENT = '#339cff';
@@ -31,13 +41,17 @@
   const S = {
     tab: 'make', subTab: 'cards', time: 2.4, playing: false, sel: null,
     theme: localStorage.getItem('lumaTheme') || 'light',
+    useDemoMedia: localStorage.getItem('lumaUseDemo') === '1',
+    renderQuality: Number(localStorage.getItem('lumaQuality') || 80),
     project: null, history: [], future: [],
     notice: '', error: '', libQuery: '',
-    inspectorOpen: false, lintIgnored: {}, lintOpen: true,
+    inspectorOpen: false, lintIgnored: {}, lintOpen: true, showAllFields: false, staleNotice: false,
+    // 最近一次参数改动的字段与时间，用来把连续输入合并成一步撤销。
+    lastPatchKey: null, lastPatchAt: 0,
     audioOn: true, lastSfx: {},
     showcaseId: null, showcaseParams: {}, showcasePlaying: false, showcaseTime: 0,
     exportOpen: false, exportBusy: false, exportMsg: '', exportUrl: '',
-    assetFilter: 'all', searchTimer: null,
+    assetFilter: 'all', assetRepo: 'all', assetGroup: 'all', assetLimit: 60, searchTimer: null,
   };
   let raf = 0, prevTs = null, saveTimer = 0, audioEl = null;
 
@@ -45,9 +59,42 @@
   function sceneDef(id) { return NATIVE[id] || null; }
   function cardDef(kind) { return CARDS[kind] || null; }
   function showDef(id) { return SHOWCASE[id] || (D.showcase || []).find(x => x.id === id) || null; }
+  const ASSET_PAGE_SIZE = 60;
+  // 场景的权威时长与默认工程以原版目录为准；网页渲染器里的时长只是兜底。
+  function groupMeta(id) { return ((D.nativeGroups || []).find(g => g.id === id)) || null; }
+  function sceneDuration(id) { const g = groupMeta(id); return (g && Number.isFinite(g.duration) && g.duration > 0) ? g.duration : 0; }
+  function sceneDefaultProject(id) {
+    const m = ((D.nativeSceneList || []).find(s => s.id === id)) || null;
+    return m && m.defaultProject ? deep(m.defaultProject) : null;
+  }
+  // 场景的可改字段：取自原版契约（字段是 JSON 指针，如 /basic/points/0）。
+  function sceneControls(id) {
+    const m = ((D.nativeSceneList || []).find(s => s.id === id)) || null;
+    if (!m || !m.fields) return [];
+    return m.fields.map(f => {
+      const ptr = f.key.startsWith('/') ? f.key : '/' + f.key;
+      const tail = ptr.split('/').slice(1).join('.');
+      const mine = SCENE_WEB_KEYS[tail] || tail;
+      const type = /points\.\d+$/.test(tail) || /text\d+$/.test(tail) ? 'text' : 'text';
+      return { key: mine, label: f.label || mine, type, maxLength: f.maxLength };
+    });
+  }
+  // 网页侧场景字段名 → 原版指针。指针直接从契约来，这里只做命名对应。
+  const SCENE_WEB_KEYS = {
+    'basic.keyword': 'keyword', 'basic.explanation': 'explanation',
+    'basic.heading': 'heading', 'basic.points': 'points',
+    'basic.left': 'left', 'basic.right': 'right', 'basic.conclusion': 'conclusion',
+    'basic.summary': 'summary', 'basic.action': 'action',
+  };
   function makeScene(id, params) {
     const def = sceneDef(id) || {};
-    return { id: uid('scene'), sceneId: id, name: def.name || ('场景 ' + id), duration: def.duration || 8, params: Object.assign(deep(def.defaults || {}), params || {}) };
+    const real = sceneDuration(id);
+    return {
+      id: uid('scene'), sceneId: id,
+      name: (groupMeta(id) || {}).displayName || def.name || ('场景 ' + id),
+      duration: real || def.duration || 8,
+      params: Object.assign(deep(def.defaults || {}), params || {}),
+    };
   }
   function makeCard(kind, start, end, params) {
     const def = cardDef(kind) || {};
@@ -71,17 +118,57 @@
     if (S.sel.type === 'scene') return p.scenes.find(x => x.id === S.sel.id) || null;
     return p.overlays.find(x => x.id === S.sel.id) || null;
   }
+  /* 原版 gongzi-merged 工程：动效层可在网页编辑，场景原样保留。
+     导出时写回原格式，不回退到网页格式，避免在桌面软件里丢内容。 */
+  function validateOriginalProject(raw) {
+    const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
+    if (raw.version !== 1) throw new Error('原版工程版本不是 1');
+    if (!Array.isArray(raw.scenes) || !Array.isArray(raw.overlays) || !Array.isArray(raw.assets)) throw new Error('原版工程缺少场景、动效或素材');
+    if (!object(raw.settings) || raw.settings.width !== W || raw.settings.height !== H || raw.settings.fps !== FPS) throw new Error('原版工程不是 1920×1080、60 帧');
+    if (raw.scenes.length > 30 || raw.overlays.length > 1000) throw new Error('原版工程超过场景或动效数量上限');
+    if (raw.overlays.some(c => !object(c) || !cardDef(c.kind))) {
+      const unknown = [...new Set(raw.overlays.filter(c => object(c) && !cardDef(c.kind)).map(c => c.kind))];
+      throw new Error('原版工程含有网页尚未接入的动效：' + unknown.join('、') + '。为避免丢内容，请先在原软件打开。');
+    }
+    const copy = deep(raw);
+    copy.__origin = 'gongzi-merged';
+    return copy;
+  }
+  function isOriginal() { return !!S.project && S.project.__origin === 'gongzi-merged'; }
+
   function validateProject(raw) {
     if (!raw || typeof raw !== 'object') throw new Error('不是叠光工程文件');
-    if (raw.format !== 'luma-merged' && raw.format !== 'gongzi-merged') throw new Error('不是叠光工程文件');
-    if (!Array.isArray(raw.scenes) || !Array.isArray(raw.overlays)) throw new Error('工程缺少场景或动效层');
-    const p = { format: 'luma-merged', version: 1, name: String(raw.name || '导入的工程'), settings: { width: W, height: H, fps: FPS }, scenes: [], overlays: [], assets: [] };
-    p.scenes = raw.scenes.filter(s => s && s.sceneId).map(s => makeScene(s.sceneId, s.params || s.project || {}));
-    p.overlays = raw.overlays.filter(c => c && c.kind).map(c => makeCard(c.kind, Number(c.start) || 0, Number(c.end) || 5, c.params || {}));
-    p.assets = Array.isArray(raw.assets) ? raw.assets.filter(a => a && a.name).slice(0, 200) : [];
-    const unknown = [...new Set(p.overlays.filter(c => !cardDef(c.kind)).map(c => c.kind))];
-    if (unknown.length) throw new Error('工程含当前版本没有的动效：' + unknown.join('、'));
-    return p;
+    if (raw.format === 'gongzi-merged') return validateOriginalProject(raw);
+    if (raw.format !== 'luma-merged') throw new Error('不是叠光工程文件');
+    if (raw.version !== 1 || !Array.isArray(raw.scenes) || !Array.isArray(raw.overlays) || !Array.isArray(raw.assets)) throw new Error('工程版本或场景、动效、素材格式不正确');
+    if (!raw.settings || raw.settings.width !== W || raw.settings.height !== H || raw.settings.fps !== FPS) throw new Error('当前网页只支持 1920×1080、60 帧的工程');
+    if (raw.scenes.length > 30 || raw.overlays.length > 1000) throw new Error('工程超过当前网页的场景或动效数量上限');
+    const ids = new Set();
+    const checkId = id => { if (typeof id !== 'string' || !id || ids.has(id)) throw new Error('工程存在空白或重复的片段编号'); ids.add(id); };
+    const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
+    for (const s of raw.scenes) {
+      if (!object(s)) throw new Error('场景格式不正确');
+      checkId(s.id);
+      if (!sceneDef(s.sceneId)) throw new Error('场景尚未接入：' + String(s.sceneId));
+      if (!Number.isFinite(s.duration) || s.duration <= 0 || s.duration > 600 || !object(s.params)) throw new Error('场景时长或参数不正确');
+    }
+    for (const c of raw.overlays) {
+      if (!object(c)) throw new Error('动效格式不正确');
+      checkId(c.id);
+      if (!cardDef(c.kind)) throw new Error('动效尚未接入：' + String(c.kind));
+      if (!Number.isFinite(c.start) || !Number.isFinite(c.end) || c.start < 0 || c.end <= c.start || c.end > 600 || !object(c.params)) throw new Error('动效时间或参数不正确');
+    }
+    if (raw.assets.some(a => !object(a) || typeof a.name !== 'string')) throw new Error('素材信息不正确');
+    // 验证后保留原有编号、时长、参数及扩展信息，不能静默改写用户工程。
+    return deep(raw);
+  }
+
+  /* 原版工程的导出：严格保持原格式与场景原样，只写回动效层。 */
+  function serializeProject() {
+    if (!isOriginal()) return S.project;
+    const copy = deep(S.project);
+    delete copy.__origin;
+    return copy;
   }
 
   /* ══════════ 3. 存档与历史 ══════════ */
@@ -92,11 +179,24 @@
   }
   function save() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      try { localStorage.setItem(KEY, JSON.stringify(S.project)); }
-      catch (e) { toast('本机存档写满了，建议导出一份工程 JSON', true); }
-    }, 350);
+    savePending = true;
+    saveTimer = setTimeout(flushSave, 350);
   }
+  // 真正写盘。防抖会让「改完立刻关页面」丢掉最后一次改动，
+  // 所以页面隐藏/卸载时要立刻冲一次。
+  let savePending = false;
+  function flushSave() {
+    clearTimeout(saveTimer);
+    if (!savePending) return;
+    // 别的标签改过而我们还没处理时，先不写，避免把对方的改动盖掉。
+    // 用户点「载入最新」或关掉提示后才恢复自动保存。
+    if (S.staleNotice) return;
+    savePending = false;
+    try { localStorage.setItem(KEY, JSON.stringify(S.project)); lastSaveAt = Date.now(); }
+    catch (e) { toast('本机存档写满了，建议导出一份工程 JSON', true); }
+  }
+  // 记住最近一次真正写盘的时间，用来区分「自己写的」和「别的标签写的」。
+  let lastSaveAt = 0;
   function pushHistory() { S.history.push(JSON.stringify(S.project)); if (S.history.length > 60) S.history.shift(); S.future.length = 0; }
   function commit(fn) { pushHistory(); fn(); save(); render(); }
   function undo() { if (!S.history.length) return toast('没有可撤销的操作'); S.future.push(JSON.stringify(S.project)); S.project = JSON.parse(S.history.pop()); S.sel = null; save(); render(); toast('已撤销'); }
@@ -133,7 +233,8 @@
     ctx.clearRect(0, 0, W, H);
     // 视频画布永远是深色，不受外壳亮暗主题影响（与桌面版一致）
     const themeNow = opts.theme || 'dark';
-    stageBg(ctx, t, themeNow);
+    // 透明层只画动效；预览画面才铺背景和科技场景。
+    if (!opts.transparent) stageBg(ctx, t, themeNow);
     const env = { W, H, theme: themeNow, accent: opts.accent || ACCENT, orange: ORANGE, helper: HELPER };
     if (opts.nativeOnly) {
       const sid = opts.nativeId; const def = NATIVE[sid];
@@ -146,7 +247,7 @@
       return;
     }
     // 原生场景层
-    const scenes = layoutScenes(p);
+    const scenes = opts.transparent ? [] : layoutScenes(p);
     for (const s of scenes) {
       if (t >= s.start && t < s.end) {
         const def = NATIVE[s.sceneId];
@@ -158,11 +259,11 @@
     for (const c of active) {
       const def = CARDS[c.kind]; if (!def) continue;
       ctx.save();
-      try { def.draw(ctx, t - c.start, c.params, env); } catch (e) { drawErr(ctx, e); }
+      try { def.draw(ctx, t - c.start, { ...c.params, __duration: c.end - c.start }, env); } catch (e) { drawErr(ctx, e); }
       ctx.restore();
     }
     // 绑定的图片素材
-    for (const a of (p.assets || [])) {
+    for (const a of (opts.transparent ? [] : (p.assets || []))) {
       if (a.kind === 'image' && a.bindStart != null && t >= a.bindStart && t < (a.bindEnd || a.bindStart + 5) && a.url) {
         const im = imgCache[a.url];
         if (im && im.complete && im.naturalWidth) { ctx.save(); ctx.globalAlpha = 0.92; ctx.drawImage(im, W - 620, 180, 520, 300); ctx.restore(); }
@@ -218,37 +319,96 @@
       const lines = b.split('\n');
       const m = /(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})/.exec(lines.find(l => l.includes('-->')) || '');
       if (!m) return null;
-      const t = n => Number(n);
-      return { start: t(m[1]) * 3600 + t(m[2]) * 60 + t(m[3]) + t(m[4]) / 1000, end: t(m[5]) * 3600 + t(m[6]) * 60 + t(m[7]) + t(m[8]) / 1000, text: lines.filter(l => !/^\d+$/.test(l.trim()) && !l.includes('-->')).join(' ').trim() };
+      const t = n => Number(n), millis = n => Number(n.padEnd(3, '0')) / 1000;
+      // 字幕文件里常带 <i> <b> <font> 和 {\an8} 这类样式标记，画布显示不了，
+      // 留着会让用户看到一堆标签。解析时去掉。
+      const clean = s => s
+        .replace(/<\/?[a-zA-Z][^>]*>/g, '')      // HTML 标签
+        .replace(/\{\\[^}]*\}/g, '')             // ASS/SSA 样式覆盖
+        .replace(/\s+/g, ' ')
+        .trim();
+      return { start: t(m[1]) * 3600 + t(m[2]) * 60 + t(m[3]) + millis(m[4]), end: t(m[5]) * 3600 + t(m[6]) * 60 + t(m[7]) + millis(m[8]), text: clean(lines.filter(l => !/^\d+$/.test(l.trim()) && !l.includes('-->')).join(' ')) };
     }).filter(Boolean);
   }
+  /* 按句子内容挑动效卡。纯本地规则，不联网、不花钱、立刻能用。
+     原则：只挑卡型，不改原文、不改时间——文字永远是用户的原话。
+     挑不出来就用 blur-text（通用文字进场），保证每句都有卡。 */
+  const CARD_RULES = [
+    // 顺序即优先级：越具体的规则放前面
+    { card: 'stat-proof', test: /(\d+(\.\d+)?%|百分之[一二三四五六七八九十百]|超过\s*\d|\d+(\.\d+)?\s*倍|增长\s*了?\s*\d|翻[了]?\s*[一二三四五六七八九十百\d]|[提升增长下降][高了]?\s*[一二三四五六七八九十百\d]+成|提升\s*了?\s*\d)/, label: '数字证据' },
+    { card: 'odometer', test: /(\d{2,}|\d+(万|千|百|亿))/, label: '大数字' },
+    { card: 'step-timeline', test: /(第一[步个]|第二[步个]|第三[步个]|首先|其次|然后|最后|接下来)/, label: '步骤' },
+    { card: 'checklist', test: /(要点|清单|检查|注意|务必|记得|别忘)/, label: '清单' },
+    { card: 'versus-card', test: /(对比|相比|而不是|区别|vs\.?|VS\b|一边.*一边)/, label: '对比' },
+    { card: 'quote-lockup', test: /(「|」|“|”|所谓|有句话|记住这句)/, label: '引用' },
+    { card: 'quote-cite', test: /(说过|名言|引用|出自)/, label: '出处引用' },
+    { card: 'term-card', test: /(什么(是|叫)|指的是|定义为|概念|专业术语)/, label: '概念解释' },
+    { card: 'growth-curve', test: /(增长|上升|提升|涨幅|下滑|下降|趋势)/, label: '趋势' },
+    { card: 'rank-bars', test: /(排名|第一|最好|最高|最强|榜首|TOP\s*\d)/i, label: '排名' },
+    { card: 'entity-chips', test: /(团队|公司|产品|平台|作者|嘉宾|主理人)/, label: '人物或主体' },
+    { card: 'pin-board', test: /(关键|核心|重点|记住|结论是)/, label: '重点' },
+    { card: 'chapter-bar', test: /^(第[一二三四五六七八九十]+[章节部分]|Part\s*\d)/i, label: '章节' },
+  ];
+  function pickCardFor(text) {
+    const s = String(text || '');
+    for (const r of CARD_RULES) {
+      if (r.test.test(s) && CARDS[r.card]) return { card: r.card, label: r.label };
+    }
+    return { card: 'blur-text', label: '通用文字' };
+  }
+
   function srtToProject(text, base) {
     const rows = parseSrt(text);
     if (!rows.length) throw new Error('没有从字幕里读出时间轴');
     const p = deep(base || exampleProject());
-    p.name = '字幕自动编排 · ' + rows.length + ' 句';
-    p.overlays = [];
-    const pick = s => {
-      if (/(\d+%|\d+倍|增长|提升|占比|数据|比例|百分之)/.test(s)) return 'ring-metric';
-      if (/(对比|区别|而不是|相比|反而|VS|vs)/.test(s)) return 'versus-card';
-      if (/(第一|第二|首先|然后|最后|步骤|三步|流程)/.test(s)) return 'step-timeline';
-      if (/(多少|几个|清单|列出|包括)/.test(s)) return 'checklist';
-      if (/(最|一定|永远|关键|记住|其实)/.test(s)) return 'quote-lockup';
-      if (/(术语|叫做|称为|定义|是指)/.test(s)) return 'term-card';
-      return 'blur-text';
-    };
-    rows.forEach((r, i) => {
-      const kind = pick(r.text), def = CARDS[kind] || {};
-      const start = r.start, end = Math.max(start + 1.6, Math.min(r.end, start + 6));
-      const params = deep(def.defaults || {});
-      const clean = r.text.replace(/[*_#]/g, '').slice(0, 60);
-      if (kind === 'ring-metric') { params.title = clean; const num = /(\d+(?:\.\d+)?)\s*%/.exec(r.text); params.value = num ? Number(num[1]) : 68; }
-      else if (kind === 'versus-card') { params.heading = clean.slice(0, 20); params.left = clean.slice(0, 12); params.right = '另一种做法'; params.conclusion = '选更顺手的那个'; }
-      else if (kind === 'step-timeline') { params.title = '按这三步来'; params.steps = '看字幕 · 挑动效 · 导透明层'; }
-      else { params.text = clean; params.title = clean; params.heading = clean.slice(0, 18); }
-      p.overlays.push(makeCard(kind, start, end, params));
+    if (rows.some(r => !r.text || r.start < 0 || r.end <= r.start || r.end > 600)) throw new Error('字幕包含空文字或不正确的时间，请检查后重试');
+    if (rows.length > 1000) throw new Error('字幕超过当前支持的 1000 句');
+    if (!CARDS['blur-text']) throw new Error('文字动效尚未载入');
+    p.name = '字幕逐句导入 · ' + rows.length + ' 句';
+    // 按内容挑卡型，但只挑卡、不改原文也不改时间。
+    const picks = [];
+    p.overlays = rows.map(r => {
+      const pick = pickCardFor(r.text);
+      const def = CARDS[pick.card] || CARDS['blur-text'];
+      const defaults = deep(def.defaults || {});
+      // 把原句塞进这张卡最像"正文"的那个字段，其余保持默认。
+      const fields = (def.controls || []).filter(c => (c.type || 'text') === 'text');
+      const textKey = ['text', 'quote', 'title', 'heading', 'label', 'content']
+        .find(k => fields.some(c => c.key === k)) || (fields[0] && fields[0].key);
+      if (textKey) defaults[textKey] = r.text;
+      /* 卡片的默认值里带示例内容（"Overlay layer"、"让 AI 现场发挥"、"来自 1,204 份问卷"）。
+         用户导入的是自己的一句话，其他字段本来就没有他的内容，
+         留着会让人以为是自己写的。所以除原文那个字段外，其余内容字段一律清空。
+         只有纯格式类字段（单位、前后缀）保留——那些不是"内容"。 */
+      const KEEP_AS_FORMAT = /^(unit|suffix|prefix|separator|symbol|accent|theme|position|glass|size|weight|align)$/i;
+      for (const c of fields) {
+        if (c.key === textKey) continue;
+        if (KEEP_AS_FORMAT.test(c.key)) continue;
+        defaults[c.key] = '';
+      }
+      // 数字类参数：尽量从原文里取，取不到归零（避免显示别人的数据）。
+      // 注意不要按控件的 max 截断——"提升 300%" 里的 300 不该被压成 100。
+      // 阿拉伯数字优先；没有的话再认"三倍""五成"这类中文数字。
+      const CN_NUM = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 百: 100, 千: 1000 };
+      let numVal = null;
+      const numMatch = /(-?\d+(?:\.\d+)?)/.exec(r.text);
+      if (numMatch) numVal = Number(numMatch[1]);
+      else {
+        const cn = /([零一二两三四五六七八九十百千])\s*(倍|成)/.exec(r.text);
+        if (cn) numVal = CN_NUM[cn[1]] != null ? (cn[2] === '成' ? CN_NUM[cn[1]] * 10 : CN_NUM[cn[1]]) : null;
+      }
+      for (const c of (def.controls || [])) {
+        if (c.type !== 'range' && c.type !== 'number') continue;
+        if (numVal != null && Number.isFinite(numVal)) {
+          defaults[c.key] = numVal;                // 原样用原文里的数，不截断
+        } else {
+          defaults[c.key] = c.min != null ? c.min : 0;
+        }
+      }
+      picks.push({ card: pick.card, label: pick.label, textKey: textKey || null });
+      return makeCard(pick.card, r.start, r.end, defaults);
     });
-    return p;
+    return Object.assign(p, { _picks: picks });
   }
 
   /* ══════════ 7. 导出（真文件，非假按钮）══════════ */
@@ -257,7 +417,12 @@
     a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(u), 4000);
   }
-  function exportJSON() { download(new Blob([JSON.stringify(S.project, null, 2)], { type: 'application/json' }), (S.project.name || '叠光工程') + '.json'); toast('工程 JSON 已下载'); }
+  function exportJSON() {
+    const data = serializeProject();
+    const name = (S.project.name || '叠光工程') + (isOriginal() ? '-原版工程.json' : '.json');
+    download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), name);
+    toast(isOriginal() ? '已按原版 gongzi-merged 格式导出，可直接回桌面软件打开' : '工程 JSON 已下载');
+  }
   function exportFrame() { const c = $('#stage'); c.toBlob(b => { download(b, '叠光-' + fmt(S.time).replace(':', '-') + '.png'); toast('当前帧 PNG 已下载'); }, 'image/png'); }
   function crc32(buf) {
     let c, table = crc32.t;
@@ -288,18 +453,24 @@
   }
   async function exportFrames() {
     if (S.exportBusy) return;
-    const dur = duration(S.project), total = Math.min(Math.round(dur * FPS), 1200);
+    const snapshot = deep(S.project), total = Math.round(duration(snapshot) * FPS);
+    // 当前打包方式将全部图片留在内存中，明确限制而不是静默截短视频。
+    if (total > 1200) { S.exportMsg = '透明帧序列在浏览器里打包，最多 20 秒；更长的片子请用「完整成片」交本机出片服务。'; paintExport(); toast(S.exportMsg, true); return; }
     S.exportBusy = true; S.exportMsg = '正在逐帧渲染 0 / ' + total; paintExport();
-    const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d');
-    const files = [];
-    for (let i = 0; i < total; i++) {
-      drawFrame(ctx, i / FPS, S.project, {});
-      const blob = await new Promise(res => c.toBlob(res, 'image/png'));
-      files.push({ name: 'frame_' + String(i).padStart(5, '0') + '.png', data: new Uint8Array(await blob.arrayBuffer()) });
-      if (i % 10 === 0 || i === total - 1) { S.exportMsg = '正在逐帧渲染 ' + (i + 1) + ' / ' + total; paintExport(); await new Promise(r => setTimeout(r, 0)); }
-    }
-    download(zipStore(files), '叠光-透明帧序列-' + total + '帧.zip');
-    S.exportBusy = false; S.exportMsg = '完成：' + total + ' 帧透明 PNG 已打包'; toast(S.exportMsg); paintExport();
+    try {
+      const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d');
+      const files = [];
+      for (let i = 0; i < total; i++) {
+        drawFrame(ctx, i / FPS, snapshot, { transparent: true });
+        const blob = await new Promise(res => c.toBlob(res, 'image/png'));
+        if (!blob) throw new Error('浏览器未能生成图片');
+        files.push({ name: 'frame_' + String(i).padStart(5, '0') + '.png', data: new Uint8Array(await blob.arrayBuffer()) });
+        if (i % 10 === 0 || i === total - 1) { S.exportMsg = '正在逐帧渲染 ' + (i + 1) + ' / ' + total; paintExport(); await new Promise(r => setTimeout(r, 0)); }
+      }
+      download(zipStore(files), '叠光-透明动效层-' + total + '帧.zip');
+      S.exportMsg = '已生成 ' + total + ' 帧透明动效层 PNG'; toast(S.exportMsg);
+    } catch (error) { S.exportMsg = '导出失败：' + error.message; toast(S.exportMsg, true); }
+    finally { S.exportBusy = false; paintExport(); }
   }
   async function exportWebM() {
     if (S.exportBusy || !window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) return toast('这个浏览器不支持画布录制，请用 Chrome 或 Edge', true);
@@ -426,14 +597,41 @@
       (S.lintOpen && issues.length ? '<div class="luma-lint" id="lintBox"><div class="luma-lint-head"><strong>编排体检 · ' + issues.length + ' 条</strong><button data-act="lintClose">收起</button></div>' + issues.slice(0, 8).map(i => '<div class="luma-lint-row ' + i.level + '"><span>' + esc(i.text) + '</span><button data-lint-ignore="' + esc(i.id) + '">忽略</button></div>').join('') + '</div>' : '');
   }
 
+  // 场景的出片就绪状态：直接可用 / 还差哪些文字 / 需要哪些媒体。契约里算好的，不猜。
+  function sceneReadiness(id) {
+    const m = ((D.nativeSceneList || []).find(s => s.id === id)) || null;
+    if (!m) return null;
+    const mediaCount = (m.mediaPorts || []).length;
+    const extras = (m.requiredExtras || []).length;
+    if (mediaCount) return { level: 'media', media: m.mediaPorts, extras, text: '需要你提供 ' + mediaCount + ' 个图片或视频素材' };
+    if (extras) return { level: 'extras', extras, text: '和同段场景共用画面，还要填 ' + extras + ' 个字段' };
+    const own = (m.fields || []).length;
+    return { level: 'ready', text: own ? ('可直接出片，填 ' + own + ' 个字段') : '可直接出片' };
+  }
+
   function inspectorHTML() {
-    const p = S.project, item = findSel(p), def = item ? (S.sel.type === 'scene' ? NATIVE[item.sceneId] : CARDS[item.kind]) : null;
+    const p = S.project, item = findSel(p);
+    const isScene = !!item && S.sel.type === 'scene';
+    // 参数面板用原版契约：控件、取值范围、选项都与原版一致，避免出现原版不认的字段。
+    const def = !item ? null : (isScene
+      ? (() => { const g = groupMeta(item.sceneId); return g ? { name: g.displayName, description: '原版科技场景 · 网页画布显示占位，完整成片由本机开源引擎逐帧渲染真实画面。', controls: sceneControls(item.sceneId), group: '科技场景' } : null; })()
+      : effectDef(item.kind));
     let body = '';
     if (!item || !def) {
       body = '<div class="ms-inspector-empty"><span>◇</span><strong>没有选中任何东西</strong><p>点下方时间轴上的场景或动效卡，这里就会出现可以改的参数。改完画布立刻跟着变。</p></div>';
     } else {
-      const isScene = S.sel.type === 'scene';
-      const controls = (def.controls || []).map(ctl => fieldHTML(ctl, item.params[ctl.key]));
+      // 有些场景字段很多（S01 有 52 个），全平铺出来用户不知道从哪填。
+      // 超过 12 个就默认只显示前 12 个，其余折叠，点一下展开。
+      const allControls = def.controls || [];
+      const FOLD_AT = 12;
+      const folded = allControls.length > FOLD_AT && !S.showAllFields;
+      const visible = folded ? allControls.slice(0, FOLD_AT) : allControls;
+      const controls = visible.map(ctl => fieldHTML(ctl, item.params[ctl.key]));
+      const foldNote = allControls.length > FOLD_AT
+        ? (folded
+          ? '<button class="ms-wide-button" data-act="showAllFields">还有 ' + (allControls.length - FOLD_AT) + ' 个字段（这个场景共 ' + allControls.length + ' 个），点开全部</button>'
+          : '<button class="ms-wide-button" data-act="foldFields">收起多余字段</button>')
+        : '';
       body = '<div class="ms-selection-title"><small>' + (isScene ? '科技场景' : '动效卡') + ' · ' + esc((def.group || '场景')) + '</small>' +
         '<h2>' + esc(def.name || item.kind) + '</h2><p>' + esc(def.description || '按下面的字段改内容，画布实时更新。') + '</p>' +
         '<div class="ms-order-actions">' +
@@ -443,19 +641,36 @@
         '<div class="ms-section-label">出现时间</div>' +
         '<div class="ms-time-fields">' + fieldHTML({ key: '__start', label: '开始（秒）', type: 'number', step: 0.1 }, item.start) + fieldHTML({ key: '__end', label: '结束（秒）', type: 'number', step: 0.1 }, item.end) + '</div>' +
         (isScene ? '' : '<div class="ms-field"><span>卡片时长 <b>' + (item.end - item.start).toFixed(1) + ' 秒</b></span><small>拖时间轴或改上面两个数字</small></div>') +
-        '<div class="ms-section-label">内容参数 · ' + controls.length + ' 项</div>' + controls.join('') +
+        '<div class="ms-section-label">内容参数 · ' + allControls.length + ' 项' + (folded ? '，已折叠 ' + (allControls.length - FOLD_AT) + ' 项' : '') + '</div>' + controls.join('') + foldNote +
         '<div class="ms-section-label">声音</div>' +
         '<div class="ms-field"><span>出场音效应在音效页挑选</span><button class="ms-wide-button" data-act="tabAudio">去音效页 ' + svg('arrow') + '</button></div>' +
         '</div>';
     }
     return '<div class="ms-inspector-heading"><strong>参数</strong><span>' + (item ? '已选中 1 项' : '未选中') + '</span></div>' + body + '<div class="ms-inspector-bottom">改动会自动存到本机</div>';
   }
+  // 原版参数里强调色是 blue/alert/orange 这类名字，色板控件只接受 #rrggbb，先换算。
+  const NAMED_COLORS = { blue: '#339cff', alert: '#ff6a45', orange: '#f5c451', pink: '#ff5c8a', teal: '#3fd0c9', violet: '#9a7dff', red: '#ff4d2e' };
+  function toHexColor(v) {
+    const s = String(v == null ? '' : v).trim();
+    if (/^#[0-9a-f]{6}$/i.test(s)) return s;
+    if (/^#[0-9a-f]{3}$/i.test(s)) return '#' + s.slice(1).split('').map(c => c + c).join('');
+    const named = NAMED_COLORS[s.toLowerCase()];
+    if (named) return named;
+    return ACCENT;
+  }
   function fieldHTML(ctl, val) {
-    const key = ctl.key, label = ctl.label || key, type = ctl.type || 'text';
+    const key = ctl.key, type = ctl.type || 'text';
+    // 模板包给 S01 这类场景生成的字段标签全都一样（S01 / literal-text / NAME），
+    // 52 个一模一样用户没法用。这里补上序号和字数上限，至少能分辨。
+    let label = ctl.label || key;
+    if (/\/\s*NAME\s*$/i.test(label) && ctl.maxLength) {
+      const num = (/(\d+)\s*$/.exec(key) || [])[1];
+      label = (num ? '第 ' + Number(num) + ' 段' : label) + '（最多 ' + ctl.maxLength + ' 字）';
+    }
     let input;
     if (type === 'select') input = '<select data-field="' + esc(key) + '">' + (ctl.options || []).map(o => '<option value="' + esc(o.value) + '" ' + (String(val) === String(o.value) ? 'selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>';
     else if (type === 'toggle') input = '<label class="ms-field ms-control-toggle"><span>开启</span><input type="checkbox" data-field="' + esc(key) + '" ' + (val ? 'checked' : '') + '></label>';
-    else if (type === 'color') input = '<input type="color" data-field="' + esc(key) + '" value="' + esc(val || '#339cff') + '">';
+    else if (type === 'color') input = '<input type="color" data-field="' + esc(key) + '" value="' + esc(toHexColor(val)) + '">';
     else if (type === 'range' || type === 'number') input = '<div class="ms-field"><span>' + esc(label) + ' <b id="v_' + esc(key) + '">' + esc(val) + '</b></span><input type="range" data-field="' + esc(key) + '" min="' + (ctl.min != null ? ctl.min : 0) + '" max="' + (ctl.max != null ? ctl.max : 100) + '" step="' + (ctl.step != null ? ctl.step : 1) + '" value="' + esc(val) + '"></div>';
     else input = '<input type="text" data-field="' + esc(key) + '" value="' + esc(val == null ? '' : val) + '">';
     if (type === 'toggle' || type === 'range' || type === 'number') return input;
@@ -477,30 +692,87 @@
           '<button data-addcard="' + esc(k) + '">加入工程</button></article>';
       }).join('') + '</div></section>';
     }).join('');
-    const nGroups = (D.nativeGroups || []).filter(g => !q || (g.id + g.purpose).toLowerCase().includes(q));
+    const nGroups = (D.nativeGroups || []).filter(g => !q || (g.id + g.purpose + (g.displayName || '')).toLowerCase().includes(q));
     const nativeHTML = '<section class="luma-sec"><h2>科技场景 · MotionGit 385712 <span>' + nGroups.length + ' 组</span></h2>' +
-      '<p class="luma-hint">来自 .motion 模板包 0.2.7 开源版，B1–B4 是可直接改字的文字表达，其余 23 组是原版原生单元。</p>' +
+      '<p class="luma-hint">27 组都是原版场景，都能加入工程。标「可直接出片」的只需填文字；标「需要素材」的必须先绑定你自己的图片或视频——原生场景里嵌了媒体位，网页不会伪造。</p>' +
       '<div class="luma-grid luma-grid-sm">' + nGroups.map(g => {
         const isB = /^B[1-4]$/.test(g.id);
-        return '<article class="luma-card luma-card-mini"><div class="luma-card-body"><strong>' + esc(g.id) + ' · ' + esc(isB ? ({ B1: '一个关键词', B2: '一到五点', B3: '两方对比', B4: '总结行动' }[g.id]) : g.purpose) + '</strong>' +
-          '<small>' + esc(g.purpose) + '</small><span class="luma-tag">' + (g.end - g.start).toFixed(1) + 's · ' + g.fieldCount + ' 个字段 · ' + g.mediaCount + ' 个媒体位</span></div>' +
-          (isB ? '<button data-addscene="' + esc(g.id) + '">加入工程</button>' : '<button data-previewscene="' + esc(g.id) + '">看说明</button>') + '</article>';
+        const label = g.displayName || g.purpose;
+        const r = sceneReadiness(g.id);
+        const tagClass = r && r.level === 'ready' ? 'luma-tag is-ok' : 'luma-tag is-warn';
+        const dur = Number(g.duration) || 0;
+        return '<article class="luma-card luma-card-mini"><div class="luma-card-body"><strong>' + esc(g.id) + ' · ' + esc(label) + '</strong>' +
+          '<small>' + esc(isB ? '网页里能改字' : '网页预览为占位，开源引擎出真实画面') + '</small>' +
+          '<span class="luma-tag">' + dur.toFixed(2) + 's · ' + (g.fieldCount || 0) + ' 个字段</span>' +
+          (r ? '<span class="' + tagClass + '">' + esc(r.text) + '</span>' : '') +
+          '</div><button data-addscene="' + esc(g.id) + '">加入工程</button></article>';
       }).join('') + '</div></section>';
     return '<div class="luma-page"><div class="luma-page-head"><div><h1>模板库</h1><p>' + Object.keys(CARDS).length + ' 张动效卡 · ' + (D.nativeGroups || []).length + ' 组科技场景 · ' + (D.showcase || []).length + ' 个官方扩展示例，点一下就进工程。</p></div></div>' + groupsHTML + nativeHTML + '</div>';
   }
 
   function pageMedia() {
-    const assets = (S.project.assets || []).filter(a => S.assetFilter === 'all' || a.kind === S.assetFilter);
-    return '<div class="luma-page"><div class="luma-page-head"><div><h1>我的素材</h1><p>图片、视频、音频、字体都放在这台电脑的浏览器里，不会上传到任何服务器。</p></div>' +
-      '<div class="luma-head-actions"><button class="ms-primary" data-act="pickAsset">＋ 上传素材</button><button data-act="clearAssets">清空素材</button></div></div>' +
-      '<div class="luma-filter">' + [['all', '全部'], ['image', '图片'], ['video', '视频'], ['audio', '音频'], ['font', '字体']].map(([k, l]) => '<button data-afilter="' + k + '" class="' + (S.assetFilter === k ? 'is-active' : '') + '">' + l + '</button>').join('') + '</div>' +
-      '<label class="ms-app ms-upload-box luma-drop" id="dropBox"><strong>把文件拖到这里，或点上面的「上传素材」</strong><span>支持 PNG / JPG / MP4 / MOV / MP3 / WAV / TTF / OTF</span></label>' +
-      (assets.length ? '<div class="luma-grid">' + assets.map((a, i) => '<article class="luma-card"><div class="luma-thumb">' +
+    const mine = (S.project.assets || []);
+    const AB = window.LumaAssets || { items: [], total: 0, repos: [], groups: [], byKind: {}, byRepo: {} };
+    const q = S.libQuery.trim().toLowerCase();
+    const repoFilter = S.assetRepo || 'all';
+    const groupFilter = S.assetGroup || 'all';
+    let rows = AB.items.filter(i => (repoFilter === 'all' || i.repo === repoFilter) && (groupFilter === 'all' || i.group === groupFilter) &&
+      (S.assetFilter === 'all' || i.kind === S.assetFilter) &&
+      (!q || (i.name + ' ' + i.path + ' ' + i.group).toLowerCase().includes(q)));
+    // 默认先给能直接用的素材：图片、视频、音频、字体、模板包；源码文档排后面。
+    // 不只在「全部分组」时排——比如点「音效」分组时，README 不该排在 15 个 mp3 前面。
+    if (!q) {
+      const USABLE = ['image', 'video', 'audio', 'font', 'package'];
+      const media = rows.filter(i => USABLE.includes(i.kind));
+      const rest = rows.filter(i => !USABLE.includes(i.kind));
+      rows = media.concat(rest);
+    }
+    const shown = rows.slice(0, S.assetLimit || ASSET_PAGE_SIZE);
+    const kinds = [['all', '全部 ' + AB.total], ['image', '图片 ' + (AB.byKind.image || 0)], ['video', '视频 ' + (AB.byKind.video || 0)], ['audio', '音频 ' + (AB.byKind.audio || 0)], ['font', '字体 ' + (AB.byKind.font || 0)], ['package', '模板包 ' + (AB.byKind.package || 0)], ['text', '源码文档 ' + (AB.byKind.text || 0)]];
+
+    const card = a => {
+      let thumb;
+      if (a.kind === 'image') thumb = '<img src="' + esc(a.url) + '" alt="' + esc(a.name) + '" loading="lazy">';
+      else if (a.kind === 'video') thumb = '<video src="' + esc(a.url) + '" muted preload="none" playsinline></video>';
+      else if (a.kind === 'audio') thumb = '<div class="luma-fileicon">♪ MP3</div>';
+      else if (a.kind === 'font') thumb = '<div class="luma-fileicon">Aa</div>';
+      else if (a.kind === 'package') thumb = '<div class="luma-fileicon">.motion</div>';
+      else thumb = '<div class="luma-fileicon">' + esc((a.name.split('.').pop() || '文件').toUpperCase()) + '</div>';
+      // 只有图片、视频、音频、字体、示例编排能真的「加进工程」。
+      // 模板包、源码这类点了只会变成下载，按钮就该写清楚，别让人以为能直接用。
+      const usable = ['image', 'video', 'audio', 'font'].includes(a.kind) || (/\.json$/i.test(a.name) && /overlay|demo/i.test(a.path));
+      const useBtn = usable
+        ? '<button data-assetget="' + esc(a.id) + '">下载</button><button data-assetuse="' + esc(a.id) + '">加入工程</button>'
+        : '<button data-assetget="' + esc(a.id) + '" title="这类文件不能直接进工程，点了会下载原文件">下载原文件</button>';
+      return '<article class="luma-card" title="' + esc(a.path) + '"><div class="luma-thumb">' + thumb + '</div>' +
+        '<div class="luma-card-body"><strong>' + esc(a.name) + '</strong><small>' + esc(a.repoLabel + ' · ' + (a.dir || '/')) + '</small>' +
+        '<span class="luma-tag">' + esc(a.group) + ' · ' + fsize(a.bytes) + '</span></div>' +
+        '<div class="luma-card-actions"><button data-assetopen="' + esc(a.id) + '">查看</button>' + useBtn + '</div></article>';
+    };
+
+    return '<div class="luma-page"><div class="luma-page-head"><div><h1>素材库</h1>' +
+      '<p>本地收录两个仓库的 ' + AB.total + ' 个文件、' + fsize(AB.totalBytes || 0) + '。图片、音频、视频可预览；部分素材可加入工程。模板源码与整包可下载，但并非都能在此网页编辑。</p></div>' +
+      '<div class="luma-head-actions"><button class="ms-primary" data-act="pickAsset">＋ 上传我的素材</button><button data-act="clearAssets">清空我的上传</button></div></div>' +
+
+      '<section class="luma-sec"><h2>仓库与数量</h2><div class="luma-spec">' +
+      (AB.repos || []).map(r => '<div><span>' + esc(r.label) + '<br><small>' + esc(r.license) + ' · ' + esc(r.date) + '</small></span><strong>' + r.count + ' 个<br><small>' + fsize(r.bytes) + '</small></strong></div>').join('') +
+      '<div><span>合计</span><strong>' + AB.total + ' 个 · ' + fsize(AB.totalBytes || 0) + '</strong></div></div></section>' +
+
+      '<section class="luma-sec"><h2>开源仓库全量素材 <span>筛出 ' + rows.length + ' 个</span></h2>' +
+      '<div class="luma-filter">' + [['all', '两个仓库']].concat((AB.repos || []).map(r => [r.id, r.label])).map(([k, l]) => '<button data-arepo="' + k + '" class="' + (repoFilter === k ? 'is-active' : '') + '">' + esc(l) + '</button>').join('') + '</div>' +
+      '<div class="luma-filter">' + kinds.map(([k, l]) => '<button data-afilter="' + k + '" class="' + (S.assetFilter === k ? 'is-active' : '') + '">' + esc(l) + '</button>').join('') + '</div>' +
+      '<div class="luma-filter">' + [['all', '全部分组']].concat((AB.groups || []).map(g => [g, g + ' ' + (AB.byGroup[g] || 0)])).map(([k, l]) => '<button data-agroup="' + k + '" class="' + (groupFilter === k ? 'is-active' : '') + '">' + esc(l) + '</button>').join('') + '</div>' +
+      (shown.length ? '<div class="luma-grid">' + shown.map(card).join('') + '</div>' : '<div class="luma-empty"><strong>没有匹配的素材</strong><p>换个筛选条件或清空搜索词。</p></div>') +
+      (rows.length > shown.length ? '<button class="ms-wide-button" data-act="moreAssets">再显示 ' + ASSET_PAGE_SIZE + ' 个，还剩 ' + (rows.length - shown.length) + ' 个</button>' : '') +
+      '</section>' +
+
+      '<section class="luma-sec"><h2>我上传的 <span>' + mine.length + ' 个</span></h2>' +
+      '<label class="ms-app ms-upload-box luma-drop" id="dropBox"><strong>把文件拖到这里，或点上面的「上传我的素材」</strong><span>支持 PNG / JPG / MP4 / MOV / MP3 / WAV / TTF / OTF</span></label>' +
+      (mine.length ? '<div class="luma-grid">' + mine.map((a, i) => '<article class="luma-card"><div class="luma-thumb">' +
         (a.kind === 'image' && a.url ? '<img src="' + esc(a.url) + '" alt="' + esc(a.name) + '">' : '<div class="luma-fileicon">' + esc((a.type || '文件').toUpperCase()) + '</div>') + '</div>' +
         '<div class="luma-card-body"><strong>' + esc(a.name) + '</strong><small>' + esc(a.source || '我的上传') + '</small><span class="luma-tag">' + fsize(a.size || 0) + ' · ' + esc(a.kind || '文件') + '</span></div>' +
         '<div class="luma-card-actions"><button data-bindasset="' + i + '">用于当前场景</button><button data-dlasset="' + i + '">下载</button><button data-rmasset="' + i + '">删除</button></div></article>').join('') + '</div>'
-        : '<div class="luma-empty"><strong>素材库还是空的</strong><p>传一张图或一个视频，选中时间轴上的场景后点「用于当前场景」，画面就会带上它。</p></div>') +
-      '</div>';
+        : '<div class="luma-empty"><strong>还没有上传自己的素材</strong><p>上面的开源素材可以直接点「加入工程」，不用先上传。</p></div>') + '</section></div>';
   }
 
   function pageAudio() {
@@ -508,16 +780,29 @@
       '<div class="luma-head-actions"><button data-act="toggleAudio" class="' + (S.audioOn ? 'ms-primary' : '') + '">' + (S.audioOn ? '播放音效：开' : '播放音效：关') + '</button></div></div>' +
       '<div class="luma-grid luma-grid-sm">' + SFX_FILES.map(f => '<article class="luma-card luma-card-mini"><div class="luma-card-body"><strong>' + esc(SFX_LABEL[f] || f) + '</strong><small>' + f + '.mp3</small><span class="luma-tag">CC0 · 可商用</span></div>' +
         '<div class="luma-card-actions"><button data-playsfx="' + f + '">试听</button><button data-setsfx="' + f + '" class="' + (S.sfxOverride === f ? 'is-on' : '') + '">设为默认</button></div></article>').join('') + '</div>' +
-      '<div class="luma-sec"><h2>自动配对规则</h2><p class="luma-hint">数字类卡配上升音、金句配重击、字幕配打字声，播放到卡片起点时触发。点上面的「设为默认」可以改成全局一个音效。</p></div></div>';
+      '<div class="luma-sec"><h2>自动配对规则</h2><p class="luma-hint">数字类卡配上升音、金句配重击、字幕配打字声，播放到卡片起点时触发。点上面的「设为默认」可以改成全局一个音效。</p></div>' +
+      /* 这两句是用户最容易误解的地方，必须写在页面上。
+         预览里听到的声音，和成片里的声音，来源不同。 */
+      '<div class="luma-sec"><h2>这里的声音只在你预览时响</h2>' +
+      '<p class="luma-hint" style="margin:0 0 8px">上面 15 个音效是<b>网页预览</b>用的，方便你在调卡片时听到节奏感。它们不会进成片。</p>' +
+      '<p class="luma-hint" style="margin:0">出「完整成片」时，音轨由开源出片引擎自己生成（场景音 + 背景音乐），和你在这里挑的音效是两套东西。想让成片里出现特定音效，目前要在剪辑软件里自己加。</p></div></div>';
   }
 
   function pageShowcase() {
     const list = (D.showcase || []).filter(s => SHOWCASE[s.id]);
     const cur = showDef(S.showcaseId) || list[0];
-    const id = cur ? cur.id : null;
+    // ShowcaseRenderers 里的渲染器没有 id 字段，直接用 S.showcaseId；
+    // 没选时退回列表第一个的 id。别依赖 cur.id，那个常常是 undefined。
+    const id = S.showcaseId || (list[0] && list[0].id) || (cur && cur.id) || null;
+    // 能不能加进工程，要看有没有同名动效卡。
+    // showDef 优先返回 ShowcaseRenderers 里的渲染器，那个对象没有 kind，
+    // 所以要从 D.showcase 的元数据里取。
+    const meta = (D.showcase || []).find(s => s.id === id) || {};
+    const curKind = (cur && cur.kind) || meta.kind || '';
+    const canAddToProject = !!CARDS[curKind];
     const params = S.showcaseParams[id] || (cur ? Object.assign(deep((SHOWCASE[id] || {}).defaults || {}), cur.defaults || {}) : {});
     const controls = (cur && (cur.controls || (SHOWCASE[id] || {}).controls)) || [];
-    return '<div class="luma-page"><div class="luma-page-head"><div><h1>官方扩展示例</h1><p>6 个真实展示版本，独立调参数、独立播放。原 26 张动效卡全部保留，互不干扰。</p></div></div>' +
+    return '<div class="luma-page"><div class="luma-page-head"><div><h1>官方扩展示例</h1><p>6 个参考原样式重绘的示例，可以调参数、播放，也能加进工程。画面是照原版重画的，逐帧和原版对比过没有：没有。</p></div></div>' +
       '<div class="ms-showcase-picker luma-picker">' + list.map(s => '<button data-showcase="' + esc(s.id) + '" class="' + (id === s.id ? 'is-active' : '') + '">' + esc(s.name) + '</button>').join('') + '</div>' +
       (cur ? '<div class="luma-showcase-layout"><div class="luma-showcase-main">' +
         '<div class="luma-showcase-stage"><canvas id="showcaseStage" width="1920" height="1080"></canvas></div>' +
@@ -526,20 +811,26 @@
         '<p class="ms-help-text">' + esc(cur.description || '') + ' 这里是官方公开示例预览，不混进工程导出。</p></div>' +
         '<div class="ms-showcase-controls luma-controls"><strong>独立参数</strong>' + controls.map(c => fieldHTML(c, params[c.key])).join('') +
         '<button class="ms-wide-button" data-act="showReset">恢复默认参数</button>' +
-        '<button class="ms-wide-button" data-act="showToProject">把这张示例加进工程</button></div></div>' : '<p>示例数据未载入</p>') + '</div>';
+        // 只有 CARDS 里有同名卡片才能加进工程；没有的话明说，别给一个点了没用的按钮。
+        // 扩展示例已补进 CARDS（见文件开头的注册），所以这里基本都能加。
+        // 仍保留一次判断：万一某个示例连 draw 都没有，就别给假按钮。
+        (canAddToProject
+          ? '<button class="ms-wide-button" data-act="showToProject">把这张示例加进工程</button>'
+          : '<p class="luma-hint" style="margin:8px 0 0">这张示例只能在页面上看和调，暂时不能加进工程。</p>') +
+        '</div></div>' : '<p>示例数据未载入</p>') + '</div>';
   }
 
   function pageFlow() {
     const steps = [
       ['写好口播稿', '先有内容，再谈动效。用剪映或 Whisper 导出一份 SRT 字幕。'],
-      ['导入字幕自动编排', '点顶栏「导入」选 SRT，规则引擎按语义给每句话挑一张卡并对齐时间。'],
+      ['导入字幕', '点顶栏「导入」选 SRT。会按句子内容自动挑动效卡（数字、步骤、对比、术语、金句各有对应样式），原文和时间保持不变。挑完可以逐张改。'],
       ['在画布上细调', '点时间轴上的卡片，右边改字、颜色、大小和出现时间，改哪变哪。'],
       ['体检一遍', '编排体检会指出占位文案、快闪、叠卡和空白段，不同意就点忽略。'],
-      ['导出透明层', '导出逐帧透明 PNG 序列或 WebM 预览，拖进剪映盖在原片上。'],
+      ['导出成片', '三条路：只要场景（完整成片）；场景加动效卡一起出（一个文件，不用自己对轨）；或者只出透明动效层 PNG 序列，自己叠到别的片子上。'],
     ];
-    return '<div class="ms-flow-page luma-flow"><h1>使用流程</h1><p>一条字幕稿到一层动效，五步走完。所有计算都在这台电脑的浏览器里，不花 token、不上传素材。</p>' +
+    return '<div class="ms-flow-page luma-flow"><h1>使用流程</h1><p>一条字幕稿到一层动效，五步走完。所有计算都在这台电脑上跑，不花 token、不上传素材。</p>' +
       '<div class="ms-flowchart">' + steps.map((s, i) => '<div class="ms-flow-node"><strong>' + (i + 1) + ' · ' + s[0] + '</strong><span>' + s[1] + '</span></div>' + (i < steps.length - 1 ? '<div class="ms-flow-connector">↓</div>' : '')).join('') + '</div>' +
-      '<div class="ms-flow-result"><strong>做完了会得到什么</strong><span>一份能反复改的工程 JSON、一串透明帧、一段预览视频</span></div>' +
+      '<div class="ms-flow-result"><strong>做完了会得到什么</strong><span>一段带画面的成片（可带动效卡）、一份能反复改的工程 JSON、一串可叠加的透明帧、一段预览视频</span></div>' +
       '<div class="ms-flow-handoff-actions"><button data-act="loadDemo">载入 28 秒完整示例</button><button data-act="import">导入我的 SRT</button><button data-act="tabMake">回到制作台</button></div>' +
       '<small>工程 JSON 可以随时导出、手改、再导入；换配色换字体都是改一个字段的事。</small></div>';
   }
@@ -556,7 +847,7 @@
       [['逐帧预览', '真绘制'], ['撤销重做', '可回溯 60 步'], ['自动保存', '本机'], ['SRT 编排', '规则引擎'], ['编排体检', '6 类规则'], ['工程 JSON', '导入导出'], ['透明帧序列', 'ZIP 打包'], ['预览视频', 'WebM'], ['素材绑定', '图片视频音频'], ['音效', '自动配对'], ['亮暗主题', '三档'], ['键盘操作', '空格 / Ctrl+Z / Delete']].map(([k, v]) => '<div><span>' + k + '</span><strong>' + v + '</strong></div>').join('') + '</div></section>' +
       '<section class="luma-sec"><h2>版本与来源</h2><div class="luma-spec luma-spec-col">' +
       Object.entries(src).map(([k, v]) => '<div><span>' + esc(k) + '</span><strong>' + esc(v) + '</strong></div>').join('') + '</div>' +
-      '<p class="luma-hint">REA 静态分析证据：' + esc(src.reaEvidence || '') + ' · 39 个文件 / 22 个 JS / 74614 个语法节点 · .motion 原版技术栈为 Playwright 逐帧截图 + ffmpeg 编码，B1–B4 四种文字表达与 27 组原生场景已用 Canvas 等价重建。</p></section>' +
+      '<p class="luma-hint">REA 静态分析证据：' + esc(src.reaEvidence || '') + ' · 39 个文件 / 22 个 JS / 74614 个语法节点 · 动效卡用 Canvas 绘制；27 组原生场景由 .motion 模板包经 Chromium 逐帧截图 + ffmpeg 编码出片，不需要桌面软件。</p></section>' +
       '<section class="luma-sec"><h2>数据</h2><div class="luma-head-actions"><button data-act="resetProject">恢复示例工程</button><button data-act="wipe">清空本机存档</button></div>' +
       '<p class="luma-hint">清空后下次打开会重新生成示例工程。导出的工程 JSON 不会受影响。</p></section></div>';
   }
@@ -564,22 +855,345 @@
   function paintNotices() {
     const n = $('#notices'); if (!n) return;
     n.innerHTML = (S.error ? '<div class="ms-notice is-error"><span>' + esc(S.error) + '</span><button data-act="closeNotice">×</button></div>' : '') +
+      (S.staleNotice ? '<div class="ms-notice is-error"><span>另一个页面改过这个工程。为免盖掉那边的改动，这里暂时不会自动保存——先点「载入最新」，或点「仍在这里改」继续。</span><button data-act="reloadStored">载入最新</button><button data-act="keepMine">仍在这里改</button></div>' : '') +
       (S.notice ? '<div class="ms-notice"><span>' + esc(S.notice) + '</span><button data-act="closeNotice">×</button></div>' : '');
   }
   function paintExport() {
     const m = $('#exportModal'); if (!m) return;
-    const msg = $('#exportMsg', m); if (msg) msg.textContent = S.exportMsg || '选一种导出方式，文件直接下载到本机。';
+    const msg = $('#exportMsg', m);
+    if (msg) {
+      msg.textContent = S.exportMsg || '选一种导出方式，文件直接下载到本机。';
+      if (S.exportUrl) {
+        const a = document.createElement('a');
+        a.href = S.exportUrl; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '下载完整成片';
+        a.className = 'ms-wide-button'; a.style.marginTop = '8px';
+        msg.appendChild(document.createElement('br')); msg.appendChild(a);
+      }
+    }
+    // 文字超限：列清楚「哪里、现在是什么、若缩短会变成什么」，让用户自己决定。
+    const holder = $('#textIssues', m);
+    if (holder) {
+      const info = S.textIssues;
+      if (!info) holder.innerHTML = '';
+      else {
+        const rows = (info.adjustments || []).map(a =>
+          '<div class="luma-text-issue"><strong>' + esc(a.message) + '</strong>' +
+          '<div><span>现在</span><code>' + esc(String(a.before)) + '</code></div>' +
+          '<div><span>若缩短</span><code>' + esc(String(a.after)) + '</code></div></div>').join('');
+        const others = (info.issues || []).filter(x => x.code !== 'text-adjustment').map(x =>
+          '<div class="luma-text-issue"><strong>' + esc(x.message) + '</strong></div>').join('');
+        holder.innerHTML = '<div class="luma-text-issues"><p>下面的文字超出原版画面能放下的长度。工程里仍保留你的原文，出片服务不会偷偷改。</p>' +
+          rows + others +
+          '<button type="button" class="ms-primary" data-act="confirmClip">按限制缩短后出片</button>' +
+          '<p class="luma-hint">也可以关掉这个窗口，回参数栏自己改短，改完再点出片。</p></div>';
+      }
+    }
     $$('[data-export]', m).forEach(b => b.disabled = S.exportBusy);
   }
   function modalExport() {
     return '<div class="luma-modal-bg" id="exportModal"><div class="luma-modal"><div class="luma-modal-head"><strong>导出</strong><button data-act="exportClose">×</button></div>' +
       '<p id="exportMsg">' + esc(S.exportMsg || '选一种导出方式，文件直接下载到本机。') + '</p>' +
+      '<div id="textIssues"></div>' +
       '<div class="luma-export-list">' +
-      '<button data-export="json"><strong>工程 JSON</strong><span>完整工程，可再导入、手改、备份</span></button>' +
+      '<button data-export="render"><strong>完整成片 1080p60 · 带声音</strong><span>交给本机出片服务逐帧渲染并合成音轨 · 只含场景 ' + layoutScenes(S.project).reduce((a, s) => Math.max(a, s.end), 0).toFixed(1) + ' 秒</span></button>' +
+      ((S.project.overlays || []).length
+        ? '<button data-export="renderMix"><strong>完整成片 · 把 ' + S.project.overlays.length + ' 张动效卡也叠进去</strong><span>画面和卡合成一个文件，不用再去剪辑软件对轨 · 叠卡大约每帧 0.1 秒</span></button>'
+        : '') +
+      '<p class="luma-hint" style="margin:0 0 8px">' + ((S.project.overlays || []).length
+        ? '上面两条路：只出场景，或场景加动效卡一起出。也可以只用下面的「透明动效层 PNG 序列」，自己叠到别的片子上。'
+        : '完整成片只渲染「场景」这一段。动效卡是网页叠加层，要叠到原片上请用下面的「透明动效层 PNG 序列」单独导出。') + '</p>' +
+      '<label class="luma-demo-toggle"><input type="checkbox" data-act="toggleDemo" ' + (S.useDemoMedia ? 'checked' : '') + '><span>缺少素材时用演示图片补齐</span></label>' +
+      '<div class="luma-quality"><span>画面质量</span><div class="luma-quality-opts">' +
+        [['fast', '快速 80', '快约 18%，肉眼几乎无差'], ['high', '原版 96', '文件更大，出片更慢']].map(([k, label, tip]) => {
+          const on = (S.renderQuality || 80) === (k === 'fast' ? 80 : 96);
+          return '<button type="button" data-quality="' + k + '" class="' + (on ? 'is-on' : '') + '" title="' + tip + '">' + label + '</button>';
+        }).join('') +
+      '</div></div>' +
+      '<p class="luma-hint" style="margin:0 0 8px">27 组场景里有 15 组内嵌媒体位（A 要 62 张图、B 要 16 个、C 要 63 个），本来要你提供图片或视频。打开上面这项会先用仓库自带的品牌帧序列把画面填满，能先看到完整效果；想用自己的图就在素材页绑定。用了演示素材，出片结果里会写明。</p>' +
+      '<button data-export="frames"><strong>透明动效层 PNG 序列</strong><span>网页内逐帧渲染，最长 20 秒，打包成 ZIP</span></button>' +
       '<button data-export="frame"><strong>当前帧 PNG</strong><span>把此刻画布存成 1920×1080 图片</span></button>' +
-      '<button data-export="frames"><strong>透明帧序列 ZIP</strong><span>按 60fps 逐帧渲染，打包成 PNG 序列</span></button>' +
-      '<button data-export="webm"><strong>预览视频 WebM</strong><span>实时录制一段可直接看的预览片</span></button>' +
-      '</div><p class="luma-hint">帧序列和视频都用画布真实逐帧绘制，不是静态截图。</p></div></div>';
+      '<button data-export="webm"><strong>预览视频 WebM</strong><span>无声预览，最长 60 秒</span></button>' +
+      '<button data-export="json"><strong>工程 JSON</strong><span>原版工程写回原格式，网页工程存网页格式</span></button>' +
+      '</div><p class="luma-hint">完整成片由本机开源出片服务渲染；本页只负责提交任务和显示进度，规格与桌面版一致（1920×1080 / 60fps / H.264 + AAC）。</p></div></div>';
+  }
+
+  /* 动效卡参数：直接用原版契约（从 GitHub 源码解析而来），网页与原版同源，不再手写映射。 */
+  function effectDef(id) {
+    const c = (D.effects || {})[id];
+    if (c) return c;
+    const d = cardDef(id);
+    return d ? { name: d.name, description: d.description, defaults: d.defaults, controls: d.controls } : null;
+  }
+  // 网页侧可编辑的字段名 → 原版同名 key。原版 defaults 里有的就是原版 key，可直接用。
+  const WEB_TO_ORIGINAL = {
+    'ring-metric': { value: 'value', max: 'max', unit: 'unit', label: 'label', kicker: 'kicker', accent: 'accent' },
+    'stat-proof': { value: 'value', unit: 'suffix', label: 'footZh', source: 'footEn', kicker: 'kicker', accent: 'accent' },
+    odometer: { value: 'value', unit: 'unit', label: 'label', kicker: 'kicker', accent: 'accent' },
+    'rank-bars': { title: 'title', items: 'rows', accent: 'accent' },
+    'growth-curve': { title: 'kicker', values: 'points', accent: 'accent' },
+    'versus-card': { heading: 'aTitle', left: 'aSub', right: 'bSub', accent: 'aAccent' },
+    'quote-lockup': { text: 'quote', author: 'author', accent: 'accent' },
+    'punch-pill': { text: 'text', accent: 'accent' },
+    'step-timeline': { title: 'title', steps: 'steps', accent: 'accent' },
+    checklist: { title: 'title', items: 'items', accent: 'accent' },
+    'term-card': { term: 'term', en: 'en', definition: 'def', accent: 'accent' },
+    'ui-callout': { label: 'label', accent: 'accent' },
+    'blur-text': { text: 'text', accent: 'accent' },
+    'type-shift': { text: 'lines', accent: 'accent' },
+    'entity-chips': { name: 'note', tags: 'chips', accent: 'accent' },
+    'focus-card': { label: 'eyebrow', accent: 'accent' },
+    'terminal-3d': { lines: 'lines' },
+    'chapter-bar': { chapters: 'chapters', accent: 'accent' },
+    'pin-board': { title: 'title', points: 'items', accent: 'accent' },
+    'caption-track': { lines: 'lines', accent: 'accent' },
+    constellation: { title: 'title', accent: 'accent' },
+    'flow-timeline': { steps: 'labels', accent: 'accent' },
+    'marker-highlight': { text: 'text', accent: 'accent' },
+    'neon-trace': { text: 'text', accent: 'accent' },
+    'particle-burst': { text: 'text', accent: 'accent' },
+    'stamp-slam': { text: 'text', accent: 'accent' },
+  };
+  // 强调色：网页用十六进制，原版只收 blue/alert/orange。
+  function accentName(v) {
+    const s = String(v || '').toLowerCase();
+    if (/ff6a45|ff4d2e|f5c451|orange|alert|red|pink/i.test(s)) return 'alert';
+    if (/339cff|blue|3fd0c9|teal/i.test(s)) return 'blue';
+    if (/9a7dff|violet/i.test(s)) return 'violet';
+    return 'blue';
+  }
+  // 文本类参数：原版按字符串收，网页里有的可能是数字。
+  const TEXTISH = new Set(['lines', 'text', 'title', 'items', 'rows', 'points', 'labels', 'chips', 'chapters', 'quote', 'note', 'def', 'term', 'en', 'author', 'eyebrow', 'kicker', 'label', 'stepTag']);
+  function translateParams(kind, params) {
+    const map = WEB_TO_ORIGINAL[kind];
+    if (!map) return {};
+    const out = {};
+    for (const [mine, theirs] of Object.entries(map)) {
+      const v = params[mine];
+      if (v === undefined || v === null || v === '') continue;
+      if (theirs === 'accent' || theirs === 'aAccent') { out[theirs] = accentName(v); continue; }
+      out[theirs] = TEXTISH.has(theirs) ? String(v) : v;
+    }
+    return out;
+  }
+  /* ── 完整成片：经本机中继交给公子视频屋 ──
+     原版不发跨域头，浏览器不能直接调；由 local-relay.mjs 在本机转发。
+     中继已限定来源和接口，本页只存中继地址，不存令牌。 */
+  const LOCAL_KEY = 'lumaLocalAgent';
+  function localConfig() { try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null'); } catch { return null; } }
+  function saveLocalConfig(cfg) { localStorage.setItem(LOCAL_KEY, JSON.stringify(cfg)); }
+  /* 网页参数 → 原版场景字段。原版用 JSON 指针声明字段（如 /basic/points/0），照指针写才通得过校验。 */
+  const SCENE_POINTER_MAP = {
+    B1: { keyword: '/basic/keyword', explanation: '/basic/explanation' },
+    B2: { heading: '/basic/heading', points: '/basic/points' },
+    B3: { heading: '/basic/heading', left: '/basic/left', right: '/basic/right', conclusion: '/basic/conclusion' },
+    B4: { summary: '/basic/summary', action: '/basic/action' },
+  };
+  function setPointer(obj, pointer, value) {
+    const parts = String(pointer).split('/').slice(1).map(p => p.replace(/~1/g, '/').replace(/~0/g, '~'));
+    if (!parts.length || parts.some(p => ['__proto__', 'prototype', 'constructor'].includes(p))) return;
+    let cur = obj;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const k = parts[i];
+      if (!cur[k] || typeof cur[k] !== 'object') cur[k] = /^\d+$/.test(parts[i + 1]) ? [] : {};
+      cur = cur[k];
+    }
+    cur[parts[parts.length - 1]] = value;
+  }
+  function applySceneParams(sceneId, project, params) {
+    const map = SCENE_POINTER_MAP[sceneId];
+    if (!map) return; // 其余场景保持原版默认文案，避免写错字段被拒
+    for (const [mine, pointer] of Object.entries(map)) {
+      const v = params[mine];
+      if (v === undefined || v === '') continue;
+      if (pointer === '/basic/points') {
+        String(v).split('|').slice(0, 5).forEach((t, i) => setPointer(project, '/basic/points/' + i, String(t)));
+      } else setPointer(project, pointer, String(v));
+    }
+  }
+
+  function toOriginalProject() {
+    // 原版工程原样交出；网页工程需要换算成原版格式才出得了片。
+    if (isOriginal()) { const c = deep(S.project); delete c.__origin; return c; }
+    const scenes = layoutScenes(S.project);
+    const fallback = (window.LumaData.defaultProject) || { mode: 'user-media', language: 'zh', layout: 'landscape', duration: 8, scenes: [{ id: 'B1', title: '一个关键词' }], content: {}, basic: { keyword: '创作', explanation: '把你的想法变成视觉故事' }, media: { presenter: { mode: 'none' }, voice: { mode: 'none' }, music: { mode: 'none' } }, soundEffects: 'native', captions: [] };
+    // 每个场景都用原版目录声明的默认工程与时长，改动的只有用户在网页填的文字。
+    const built = scenes.map(s => {
+      const duration = sceneDuration(s.sceneId) || s.duration || fallback.duration || 8;
+      const project = sceneDefaultProject(s.sceneId) || deep(fallback);
+      project.duration = duration;
+      if (!Array.isArray(project.scenes) || !project.scenes.length) project.scenes = [{ id: s.sceneId, title: s.name }];
+      applySceneParams(s.sceneId, project, s.params || {});
+      return { id: s.id, sceneId: s.sceneId, name: s.name, duration, project };
+    });
+    return {
+      format: 'gongzi-merged', version: 1, name: S.project.name || '叠光出片',
+      settings: { width: W, height: H, fps: FPS },
+      scenes: built,
+      // 原版对未知参数直接拒绝，必须按原版参数名翻译后再交出去。
+      overlays: S.project.overlays
+        .filter(c => WEB_TO_ORIGINAL[c.kind])
+        .map(c => ({ id: c.id, kind: c.kind, start: c.start, end: c.end, params: translateParams(c.kind, c.params) })),
+      assets: [],
+    };
+  }
+  // 把浏览器里的素材（blob: 地址或 IndexedDB 存档）读成 data URL。
+  // 出片服务在本机 Node 里跑，打不开 blob: 地址，所以必须把字节一起送过去。
+  async function mediaDataUrl(asset) {
+    if (!asset) return null;
+    let blob = null;
+    try {
+      if (asset.storageId && window.LumaMediaStore) blob = await window.LumaMediaStore.get(asset.storageId);
+      if (!blob && asset.url && /^(blob:|data:)/.test(asset.url)) blob = await (await fetch(asset.url)).blob();
+    } catch (_) { /* 取不到就留空，交给服务明确报缺 */ }
+    if (!blob) return null;
+    return await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(new Error('读取素材失败：' + (asset.name || '')));
+      r.readAsDataURL(blob);
+    });
+  }
+  // 给服务端的最小工程：场景参数 + 该场景的字段声明 + 用户素材字节。
+  async function nativeRequest() {
+    const meta = {};
+    for (const s of (D.nativeSceneList || [])) meta[s.id] = { duration: s.duration, fields: s.fields };
+    const project = S.project;
+    const assets = project.assets || [];
+    const userMedia = {};
+    const scenes = layoutScenes(project).map(c => ({
+      // id 一定要带上：服务端会校验每个场景有唯一编号，漏了会被拦下。
+      id: c.id, sceneId: c.sceneId, name: c.name, duration: c.duration,
+      params: Object.assign({}, c.params),
+    }));
+    for (const s of scenes) {
+      const list = (meta[s.sceneId] && meta[s.sceneId].fields) || [];
+      s.fieldMap = list.map(f => ({ key: f.key, pointer: f.key.replace(/^\/?content\//, '').replace(/^\//, '') }));
+      // 把 mediaUrl 换成服务能认的 userMedia key；blob: 地址在服务端无效。
+      const p = s.params || {};
+      if (p.mediaUrl) {
+        const asset = assets.find(a => a.url === p.mediaUrl) ||
+          (p.mediaName ? assets.find(a => a.name === p.mediaName) : null);
+        const data = await mediaDataUrl(asset);
+        if (data) {
+          const key = 'm' + s.sceneId.replace(/[^a-zA-Z0-9]/g, '') + assets.indexOf(asset);
+          (userMedia)[key] = { data };
+          p.mediaKey = key;
+        }
+        delete p.mediaUrl;
+      }
+    }
+    return {
+      name: project.name, scenes, sceneMeta: meta,
+      // 动效卡要一起交出去，服务端才知道叠什么。
+      // 只保留这个版本能画的卡，画不了的传过去也没用。
+      overlays: (project.overlays || []).filter(c => c && CARDS[c.kind]).map(c => ({
+        id: c.id, kind: c.kind, start: Number(c.start) || 0, end: Number(c.end) || 0, params: c.params || {},
+      })),
+      useDemoMedia: S.useDemoMedia === true, renderQuality: S.renderQuality || 80, userMedia,
+    };
+  }
+  // 浏览器遇到「连不上」只会抛英文 Failed to fetch，用户看不懂也不知道该做什么。
+  // 统一换成能照做的中文提示。
+  function friendlyNetError(e, base) {
+    const raw = String((e && e.message) || e);
+    if (/Failed to fetch|NetworkError|load failed|fetch failed/i.test(raw)) {
+      return '连不上本机出片服务（' + base + '）。请先在项目目录运行 node start.mjs --template <模板包目录>，' +
+        '它会同时启动网站和出片服务；看到「可以开始用了」再回来点出片。';
+    }
+    if (/AbortError|timeout/i.test(raw)) return '出片服务响应超时。大工程会比较慢，稍等再试，别重复提交。';
+    return raw;
+  }
+  async function renderFull(opts) {
+    const cfg = localConfig();
+    if (!cfg || !cfg.native) { openLocalDialog(); return; }
+    if (S.exportBusy) return;
+    const base = cfg.native.replace(/\/$/, '');
+    const project = await nativeRequest();
+    // 只有用户明确点了「按限制缩短」才改出片文字；工程原文始终不动。
+    if (opts && opts.textPolicy === 'clip') project.textPolicy = 'clip';
+    // 明确要求时，让服务端把动效卡也叠进成片。不要求就保持原样。
+    if (opts && opts.mixOverlays) project.mixOverlays = true;
+    S.exportBusy = true; S.exportMsg = '正在提交给本机出片服务…'; S.exportUrl = ''; S.textIssues = null; paintExport();
+    try {
+      const res = await fetch(base + '/api/render', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project }),
+      });
+      const job = await res.json();
+      // 文字超限：服务会列出「若缩短会变成什么」，等用户确认，不自动改。
+      if (job && job.code === 'TEXT_INPUT_INVALID') {
+        S.textIssues = job;
+        S.exportMsg = job.error;
+        paintExport();
+        toast('文字超出原版限制，请看下面的说明', true);
+        return;
+      }
+      if (!res.ok || !job.id) throw new Error(job.error || ('提交失败，状态 ' + res.status));
+      S.exportJob = job.id;
+      // 任务号存起来：出片要跑几分钟，用户很可能刷新页面或关掉再打开。
+      // 不存的话回来就找不到任务了，只能重新提交，白等一遍。
+      try { localStorage.setItem('lumaExportJob', job.id); localStorage.setItem('lumaExportAt', String(Date.now())); } catch { /* 存不下就算了 */ }
+      S.exportMsg = '任务已接受：' + job.id.slice(0, 8) + '… 正在准备场景';
+      paintExport();
+      for (let i = 0; i < 3600; i++) {
+        await new Promise(r => setTimeout(r, 3000));
+        const st = await fetch(base + '/api/job/' + encodeURIComponent(job.id));
+        const s = await st.json();
+        // 任务不存在（服务重启过，内存里的记录没了）：立刻停，别让用户干等。
+        if (st.status === 404 || (!s.status && s.error)) {
+          throw new Error('出片服务重启过，这个任务已经找不到了（' + job.id.slice(0, 8) + '…）。' +
+            '成片如果已经生成，临时目录里可能还有；否则请重新点出片。');
+        }
+        if (s.status === 'error') throw new Error(s.error || '出片失败');
+        S.exportMsg = (s.message || '渲染中') + ' · ' + (s.progress || 0) + '%';
+        if (s.clipped && s.clipped.length) S.exportMsg += ' · 已按限制缩短 ' + s.clipped.length + ' 处文字（原工程未改）';
+        if (s.status === 'done') {
+          // 叠了卡要说出来，用户才知道片子里真的有字幕卡。
+          const extra = s.overlaid
+            ? '（已叠上 ' + s.overlaid.cards + ' 张动效卡）'
+            : (s.overlaySkipped ? '（没叠卡：' + s.overlaySkipped + '）' : '');
+          /* 服务端还会告诉用户三件事，以前全丢了：
+             用了哪些演示素材、缩了哪些文字、叠卡有没有出错。
+             这些直接决定"片子是不是我想要的"，必须显示出来。 */
+          const notes = [];
+          if (s.demoMedia && s.demoMedia.length) {
+            notes.push('用了 ' + s.demoMedia.length + ' 处仓库自带演示素材（' + s.demoMedia.slice(0, 3).join('、') + (s.demoMedia.length > 3 ? ' 等' : '') + '），可在素材页换成自己的');
+          }
+          if (s.userMedia && s.userMedia.length) {
+            notes.push('用了你上传的 ' + s.userMedia.length + ' 处素材');
+          }
+          if (s.adjustments && s.adjustments.length) {
+            notes.push('自动调整了 ' + s.adjustments.length + ' 处参数');
+          }
+          if (s.overlayError) {
+            notes.push('动效卡没叠上：' + s.overlayError);
+          }
+          S.exportMsg = '成片已生成' + extra + (notes.length ? '。' + notes.join('；') : '') + '。点下面下载或预览';
+          S.exportUrl = base + s.url;
+          // 任务结束了，把记录清掉，免得下次打开还挂着。
+          try { localStorage.removeItem('lumaExportJob'); localStorage.removeItem('lumaExportAt'); } catch { /* 无所谓 */ }
+          paintExport();
+          toast('完整成片已生成' + extra);
+          return;
+        }
+        paintExport();
+      }
+      throw new Error('等待超时（约 3 小时），任务可能仍在跑。先查 /api/job/<任务号> 确认状态，别重复提交。');
+    } catch (e) {
+      S.exportMsg = '出片没成功：' + friendlyNetError(e, base);
+      toast(S.exportMsg, true);
+    } finally { S.exportBusy = false; paintExport(); }
+  }
+  function openLocalDialog() {
+    const cfg = localConfig() || {};
+    $('#modalHost').innerHTML = '<div class="luma-modal-bg" id="localModal"><div class="luma-modal"><div class="luma-modal-head"><strong>连接本机出片服务</strong><button data-act="localClose">×</button></div>' +
+      '<p>出片用开源引擎，不需要启动桌面软件。在项目目录跑这一条命令，它会同时启动网站和出片服务：</p>' +
+      '<pre class="luma-asset-text" style="max-height:none;margin:0 0 10px">node start.mjs --template &lt;模板包目录&gt;</pre>' +
+      '<p class="luma-hint" style="margin:0 0 12px">看到「自检：模板包 正常｜python 音频库 正常｜浏览器 正常」和「可以开始用了」就说明服务起来了。想单独启动出片服务，用 node assets/native-render.mjs --template &lt;模板包目录&gt;。</p>' +
+      '<label class="ms-field"><span>服务地址</span><input id="localNative" value="' + esc(cfg.native || 'http://127.0.0.1:18770') + '" placeholder="http://127.0.0.1:18770"></label>' +
+      '<div class="luma-card-actions" style="padding:12px 0 0"><button class="ms-primary" data-act="localSave">保存并出片</button></div>' +
+      '<p class="luma-hint">服务只监听本机、只接受本页来源，不联网。</p></div></div>';
   }
 
   /* ══════════ 11. 渲染 ══════════ */
@@ -696,6 +1310,10 @@
   function select(raw) {
     const [type, id] = raw.split(':');
     S.sel = { type, id }; S.inspectorOpen = true;
+    // 换了个东西就把字段折叠状态重置，否则上一张展开的会带到下一张。
+    S.showAllFields = false;
+    // 换选中也算一次编辑边界：下一个字段改动要单独记一步历史。
+    S.lastPatchKey = null; S.lastPatchAt = 0;
     const p = S.project;
     const item = type === 'scene' ? layoutScenes(p).find(s => s.id === id) : p.overlays.find(c => c.id === id);
     if (item) { S.time = clamp(item.start + 0.2, 0, duration(p)); setPlaying(false); }
@@ -718,15 +1336,21 @@
   function removeSel() { if (!S.sel) return; commit(() => { const p = S.project; if (S.sel.type === 'scene') p.scenes = p.scenes.filter(s => s.id !== S.sel.id); else p.overlays = p.overlays.filter(c => c.id !== S.sel.id); S.sel = null; }); toast('已删除'); }
   function dupSel() {
     if (!S.sel) return;
-    commit(() => { const p = S.project; if (S.sel.type === 'scene') { const i = p.scenes.findIndex(s => s.id === S.sel.id); if (i < 0) return; const c = deep(p.scenes[i]); c.id = uid('scene'); p.scenes.splice(i + 1, 0, c); S.sel = { type: 'scene', id: c.id }; } else { const i = p.overlays.findIndex(c => c.id === S.sel.id); if (i < 0) return; const c = deep(p.overlays[i]); c.id = uid('fx'); c.start = c.end; c.end = c.start + (c.end - c.start || 5); p.overlays.splice(i + 1, 0, c); S.sel = { type: 'overlay', id: c.id }; } });
+    commit(() => { const p = S.project; if (S.sel.type === 'scene') { const i = p.scenes.findIndex(s => s.id === S.sel.id); if (i < 0) return; const c = deep(p.scenes[i]); c.id = uid('scene'); p.scenes.splice(i + 1, 0, c); S.sel = { type: 'scene', id: c.id }; } else { const i = p.overlays.findIndex(c => c.id === S.sel.id); if (i < 0) return; const c = deep(p.overlays[i]); c.id = uid('fx'); const length = c.end - c.start; c.start = c.end; c.end = c.start + length; p.overlays.splice(i + 1, 0, c); S.sel = { type: 'overlay', id: c.id }; } });
     toast('已复制一份');
   }
   function moveSel(dir) {
     if (!S.sel) return;
     commit(() => { const p = S.project, key = S.sel.type === 'scene' ? 'scenes' : 'overlays'; const arr = p[key], i = arr.findIndex(x => x.id === S.sel.id), j = i + dir; if (i < 0 || j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; });
   }
+  // 参数改动要能撤销。但每敲一个字记一步会把 60 步历史瞬间占满，
+  // 所以同一字段连续改动合并成一步（500 毫秒内算同一次编辑）。
   function patchField(key, value) {
     const item = findSel(S.project); if (!item) return;
+    const now = Date.now();
+    const sameEdit = key === S.lastPatchKey && now - S.lastPatchAt < 500;
+    if (!sameEdit) pushHistory();
+    S.lastPatchKey = key; S.lastPatchAt = now;
     if (key === '__start' || key === '__end') {
       const v = clamp(value, 0, 600);
       if (key === '__start') item.start = Math.min(v, item.end - 0.2); else item.end = Math.max(v, item.start + 0.2);
@@ -741,26 +1365,55 @@
         const text = String(reader.result);
         if (/\.srt$|\.txt$/i.test(file.name) || text.includes('-->')) {
           const p = srtToProject(text, S.project);
-          commit(() => { S.project = p; S.time = 0; S.sel = null; S.tab = 'make'; setPlaying(false); });
-          toast('字幕已编排：' + p.overlays.length + ' 张卡，时间轴对齐到句');
+          commit(() => { S.project = Object.assign({}, p, { _picks: undefined }); S.time = 0; S.sel = null; S.tab = 'make'; setPlaying(false); });
+          // 把挑卡结果和工程构成都说清楚，用户才知道画面里有什么。
+          const picks = p._picks || [];
+          const kinds = [...new Set(picks.map(x => (CARDS[x.card] || {}).name || x.card))];
+          const sc = p.scenes.length;
+          toast('字幕已编排：' + p.overlays.length + ' 张卡，按内容挑了 ' + kinds.length + ' 种（'
+            + kinds.slice(0, 3).join('、') + (kinds.length > 3 ? ' 等' : '') + '），原文和时间没改。'
+            + (sc ? '工程里还有 ' + sc + ' 段场景——完整成片只出场景，这些卡要用「透明动效层」单独导出。' : ''));
         } else {
           const p = validateProject(JSON.parse(text));
           commit(() => { S.project = p; S.time = 0; S.sel = null; S.tab = 'make'; setPlaying(false); });
+          void restoreStoredMedia(p);
           toast('工程已导入：' + p.scenes.length + ' 个场景 / ' + p.overlays.length + ' 张卡');
         }
       } catch (e) { toast('没能导入：' + e.message, true); }
     };
     reader.readAsText(file);
   }
-  function addAssets(files) {
-    let added = 0;
-    Array.from(files).forEach(f => {
-      const kind = /^image\//.test(f.type) ? 'image' : /^video\//.test(f.type) ? 'video' : /^audio\//.test(f.type) ? 'audio' : /\.(ttf|otf|woff2?)$/i.test(f.name) ? 'font' : 'other';
-      const url = URL.createObjectURL(f);
-      commit(() => { S.project.assets.unshift({ name: f.name, url, size: f.size, type: f.name.split('.').pop() || f.type, kind, source: '我的上传' }); });
-      added++;
-    });
-    toast('已放入 ' + added + ' 份素材');
+  async function addAssets(files) {
+    const project = S.project;
+    let added = 0, failed = [];
+    if (!window.LumaMediaStore) return toast('本机素材存储尚未载入', true);
+    for (const f of Array.from(files)) {
+      try {
+        const info = await window.LumaMediaStore.put(f);
+        if (S.project !== project) { await window.LumaMediaStore.remove(info.id); throw new Error('工程已切换，请重新上传'); }
+        const url = URL.createObjectURL(f);
+        commit(() => { S.project.assets.unshift({ name: info.name, url, storageId: info.id, size: info.size, type: f.name.split('.').pop() || info.type, kind: info.kind, source: '我的上传' }); });
+        added++;
+      } catch (e) { failed.push(f.name + '：' + e.message); }
+    }
+    cacheImages();
+    if (failed.length) toast('已保存 ' + added + ' 份；未保存：' + failed.join('；'), true);
+    else toast('已保存 ' + added + ' 份素材到本机浏览器');
+  }
+  async function restoreStoredMedia(project) {
+    if (!window.LumaMediaStore || !project) return;
+    const missing = [];
+    for (const asset of project.assets || []) {
+      if (!asset.storageId) continue;
+      try {
+        const oldUrl = asset.url, url = await window.LumaMediaStore.restoreUrl(asset.storageId);
+        if (S.project !== project) { if (url) URL.revokeObjectURL(url); return; }
+        if (!url) { missing.push(asset.name); asset.url = ''; continue; }
+        asset.url = url;
+        for (const scene of project.scenes || []) if (scene.params && scene.params.mediaUrl === oldUrl) scene.params.mediaUrl = url;
+      } catch (_) { missing.push(asset.name); asset.url = ''; }
+    }
+    if (S.project === project) { cacheImages(); save(); render(); if (missing.length) toast('以下素材未找到，请重新上传：' + missing.join('、'), true); }
   }
   function bindAsset(i) {
     const a = (S.project.assets || [])[i]; if (!a) return;
@@ -784,7 +1437,19 @@
       case 'redo': redo(); break;
       case 'save': exportJSON(); break;
       case 'export': S.exportOpen = true; $('#modalHost').innerHTML = modalExport(); paintExport(); break;
-      case 'exportClose': S.exportOpen = false; $('#modalHost').replaceChildren(); break;
+      case 'exportClose': S.exportOpen = false; $('#modalHost').innerHTML = ''; break;
+      case 'assetClose': $('#modalHost').innerHTML = ''; break;
+      case 'toggleDemo': S.useDemoMedia = !S.useDemoMedia; localStorage.setItem('lumaUseDemo', S.useDemoMedia ? '1' : '0'); paintExport(); toast(S.useDemoMedia ? '出片时会用演示图片补齐缺少的媒体位' : '出片时不会自动补图，缺素材会明确报错'); break;
+      case 'confirmClip': S.textIssues = null; renderFull({ textPolicy: 'clip' }); break;
+      case 'localClose': $('#modalHost').innerHTML = ''; break;
+      case 'localSave': {
+        const native = (($('#localNative') || {}).value || '').trim().replace(/\/$/, '');
+        if (!/^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}$/.test(native)) return toast('服务地址格式不对，应形如 http://127.0.0.1:18770', true);
+        saveLocalConfig({ native });
+        $('#modalHost').innerHTML = '';
+        renderFull();
+        break;
+      }
       case 'import': $('#fileImport').click(); break;
       case 'theme': S.theme = isDark() ? 'light' : 'dark'; localStorage.setItem('lumaTheme', S.theme); applyTheme(); render(); toast('外观已切成' + (isDark() ? '暗色' : '亮色')); break;
       case 'play': setPlaying(!S.playing); break;
@@ -792,6 +1457,8 @@
       case 'addScene': addScene('B1'); break;
       case 'tabTemplates': S.tab = 'templates'; render(); break;
       case 'tabAudio': S.tab = 'audio'; render(); break;
+      case 'showAllFields': S.showAllFields = true; render(); break;
+      case 'foldFields': S.showAllFields = false; render(); break;
       case 'tabMake': S.tab = 'make'; render(); break;
       case 'lint': S.lintOpen = !S.lintOpen; render(); break;
       case 'lintClose': S.lintOpen = false; render(); break;
@@ -803,8 +1470,32 @@
       case 'moveLeft': moveSel(-1); break;
       case 'moveRight': moveSel(1); break;
       case 'closeNotice': S.notice = ''; S.error = ''; paintNotices(); break;
+      // 载入别的标签存的最新版本，丢掉本页内存里的旧副本。
+      case 'reloadStored': {
+        const raw = localStorage.getItem(KEY);
+        if (!raw) { toast('本机存档是空的', true); break; }
+        try {
+          S.project = validateProject(JSON.parse(raw));
+          S.history.length = 0; S.future.length = 0;
+          S.sel = null; S.staleNotice = false; S.time = 0;
+          // 刚载入的就是存档内容，不再有待写的改动。
+          savePending = false; clearTimeout(saveTimer);
+          cacheImages(); render(); toast('已载入最新的工程');
+        } catch (e) { toast('存档读不出来：' + e.message, true); }
+        break;
+      }
+      case 'closeStale': S.staleNotice = false; paintNotices(); break;
+      // 用户选择不载入别处的版本，继续在这里改。恢复自动保存。
+      case 'keepMine': {
+        S.staleNotice = false;
+        S.notice = '已选择以本页为准，自动保存恢复';
+        savePending = true; flushSave(); paintNotices();
+        setTimeout(() => { if (S.notice === '已选择以本页为准，自动保存恢复') { S.notice = ''; paintNotices(); } }, 5000);
+        break;
+      }
       case 'pickAsset': $('#fileAsset').click(); break;
-      case 'clearAssets': commit(() => { S.project.assets = []; }); toast('素材已清空'); break;
+      case 'clearAssets': commit(() => { S.project.assets = []; }); toast('我的上传已清空'); break;
+      case 'moreAssets': S.assetLimit += ASSET_PAGE_SIZE; render(); break;
       case 'toggleAudio': S.audioOn = !S.audioOn; render(); toast(S.audioOn ? '播放音效已开' : '播放音效已关'); break;
       case 'showPlay': S.showcasePlaying = !S.showcasePlaying; prevTs = null; render(); break;
       case 'showReset': { const id = S.showcaseId; delete S.showcaseParams[id]; render(); toast('参数已恢复默认'); break; }
@@ -827,13 +1518,26 @@
     const ps = t.closest('[data-previewscene]'); if (ps) { previewNative(ps.dataset.previewscene); return; }
     const card = t.closest('[data-card]'); if (card && !t.closest('button')) { addCard(card.dataset.card); return; }
     const sc = t.closest('[data-showcase]'); if (sc) { S.showcaseId = sc.dataset.showcase; S.showcaseTime = 0; S.showcasePlaying = false; S.showcaseParams[S.showcaseId] = S.showcaseParams[S.showcaseId] || {}; render(); return; }
-    const af = t.closest('[data-afilter]'); if (af) { S.assetFilter = af.dataset.afilter; render(); return; }
+    const af = t.closest('[data-afilter]'); if (af) { S.assetFilter = af.dataset.afilter; S.assetLimit = 60; render(); return; }
+    const ar = t.closest('[data-arepo]'); if (ar) { S.assetRepo = ar.dataset.arepo; S.assetLimit = 60; render(); return; }
+    const ag = t.closest('[data-agroup]'); if (ag) { S.assetGroup = ag.dataset.agroup; S.assetLimit = 60; render(); return; }
+    const ao = t.closest('[data-assetopen]'); if (ao) { openAsset(ao.dataset.assetopen); return; }
+    const agt = t.closest('[data-assetget]'); if (agt) { getAsset(agt.dataset.assetget); return; }
+    const au = t.closest('[data-assetuse]'); if (au) { useAsset(au.dataset.assetuse); return; }
     const ba = t.closest('[data-bindasset]'); if (ba) { bindAsset(Number(ba.dataset.bindasset)); return; }
     const dl = t.closest('[data-dlasset]'); if (dl) { const a = S.project.assets[Number(dl.dataset.dlasset)]; if (a) { const x = document.createElement('a'); x.href = a.url; x.download = a.name; x.click(); } return; }
     const rm = t.closest('[data-rmasset]'); if (rm) { commit(() => { S.project.assets.splice(Number(rm.dataset.rmasset), 1); }); return; }
     const psf = t.closest('[data-playsfx]'); if (psf) { try { const a = new Audio('./public/sfx-default/' + psf.dataset.playsfx + '.mp3'); a.volume = .6; a.play().catch(() => toast('浏览器拦了这次播放，再点一次', true)); } catch (err) { toast('音频不可用', true); } return; }
     const ssf = t.closest('[data-setsfx]'); if (ssf) { S.sfxOverride = ssf.dataset.setsfx; render(); toast('默认音效已设为「' + (SFX_LABEL[S.sfxOverride] || S.sfxOverride) + '」'); return; }
     const li = t.closest('[data-lint-ignore]'); if (li) { S.lintIgnored[li.dataset.lintIgnore] = 1; render(); toast('这条已忽略，你的决定最大'); return; }
+    const q = t.closest('[data-quality]');
+    if (q) {
+      S.renderQuality = q.dataset.quality === 'high' ? 96 : 80;
+      localStorage.setItem('lumaQuality', String(S.renderQuality));
+      paintExport();
+      toast(S.renderQuality === 80 ? '已切到快速档（质量 80）' : '已切到原版档（质量 96，更慢更大）');
+      return;
+    }
     const th = t.closest('[data-theme-set]'); if (th) { S.theme = th.dataset.themeSet; localStorage.setItem('lumaTheme', S.theme); applyTheme(); render(); return; }
     const ex = t.closest('[data-export]'); if (ex) {
       const k = ex.dataset.export;
@@ -841,6 +1545,8 @@
       else if (k === 'frame') { exportFrame(); }
       else if (k === 'frames') exportFrames();
       else if (k === 'webm') exportWebM();
+      else if (k === 'render') renderFull();
+      else if (k === 'renderMix') renderFull({ mixOverlays: true });
       return;
     }
     const a = t.closest('[data-act]'); if (a) { act(a.dataset.act, a); return; }
@@ -878,13 +1584,85 @@
     if (['input', 'textarea', 'select'].includes(tag)) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
-    if (e.code === 'Space') { e.preventDefault(); setPlaying(!S.playing); return; }
+    // 有些环境一次按空格会派发两个 keydown：一个 key 为空（异常的那个），一个 key 带空格。
+    // 只认带空格的那次；空 key 的那次直接忽略。不去重时间戳——
+    // 短时间连按两下是用户真实意图，不该被吞掉。
+    if (e.code === 'Space') {
+      const isRealKey = e.key === ' ' || e.key === 'Spacebar' || e.key === 'Space';
+      if (!isRealKey) return;
+      e.preventDefault();
+      setPlaying(!S.playing);
+      return;
+    }
     if (e.key === 'Delete' && S.sel) { e.preventDefault(); removeSel(); }
+  });
+  // 关页面、切后台、切标签时，把还没落盘的改动立刻写掉，避免白改一次。
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
+  window.addEventListener('pagehide', flushSave);
+  window.addEventListener('beforeunload', flushSave);
+  // 另一个标签改了同一个工程：本页内存里的副本已经过期，
+  // 继续编辑会把对方的改动盖掉。这里只提示，不自动覆盖——用户可能正在打字。
+  window.addEventListener('storage', e => {
+    if (e.key !== KEY || e.newValue == null) return;
+    try {
+      const incoming = JSON.parse(e.newValue);
+      // 内容和自己内存里的一样，说明就是自己刚写的那次，不用提示。
+      // 不用时间窗口判断——时间窗口会漏掉「刚保存完，别的标签立刻改了」这种真实情况。
+      if (JSON.stringify(incoming) === JSON.stringify(S.project)) return;
+      S.staleNotice = true;
+      paintNotices();
+    } catch { /* 存的内容不是工程，忽略 */ }
   });
   // 拖放上传
   document.addEventListener('dragover', e => { if ($('#dropBox')) { e.preventDefault(); $('#dropBox').classList.add('is-over'); } });
   document.addEventListener('dragleave', e => { const b = $('#dropBox'); if (b && !b.contains(e.relatedTarget)) b.classList.remove('is-over'); });
   document.addEventListener('drop', e => { const b = $('#dropBox'); if (b && (b === e.target || b.contains(e.target))) { e.preventDefault(); b.classList.remove('is-over'); if (e.dataTransfer.files.length) addAssets(e.dataTransfer.files); } });
+
+  function findAsset(id) { return (window.LumaAssets || { items: [] }).items.find(i => i.id === id); }
+  function getAsset(id) { const a = findAsset(id); if (!a) return; const x = document.createElement('a'); x.href = a.url; x.download = a.name; document.body.appendChild(x); x.click(); x.remove(); toast('已下载「' + a.name + '」'); }
+  function useAsset(id) {
+    const a = findAsset(id); if (!a) return;
+    if (a.kind === 'image' || a.kind === 'video' || a.kind === 'audio') {
+      commit(() => { S.project.assets.unshift({ name: a.name, url: a.url, size: a.bytes, type: a.name.split('.').pop(), kind: a.kind, source: a.repoLabel + ' · ' + a.path }); });
+      cacheImages(); toast('「' + a.name + '」已加进工程，选中场景后点「用于当前场景」');
+    } else if (a.kind === 'font') {
+      const fam = 'Luma-' + a.name.replace(/\.[^.]+$/, '').replace(/[^\w-]/g, '');
+      const st = document.createElement('style');
+      st.textContent = '@font-face{font-family:"' + fam + '";src:url("' + a.url + '") format("' + (a.name.endsWith('.woff2') ? 'woff2' : a.name.endsWith('.woff') ? 'woff' : 'truetype') + '");font-display:swap}';
+      document.head.appendChild(st);
+      S.loadedFonts = S.loadedFonts || []; S.loadedFonts.push(fam);
+      toast('字体「' + fam + '」已载入，可在参数里用这个家族名');
+    } else if (/\.json$/i.test(a.name) && /overlay|demo/i.test(a.path)) {
+      fetch(a.url).then(r => r.json()).then(raw => {
+        try {
+          const cards = raw.cards;
+          if (!Array.isArray(cards) || !cards.length) throw new Error('里面没有动效卡列表');
+          const unsupported = [...new Set(cards.filter(c => !c || !CARDS[c.kind]).map(c => c?.kind || '未知'))];
+          if (unsupported.length) throw new Error('有几张卡的样式这个版本还不认识：' + unsupported.join('、'));
+          commit(() => { S.project.overlays = cards.map(c => makeCard(c.kind, c.start, c.end, c.params || {})); S.tab = 'make'; S.time = 0; setPlaying(false); });
+          toast('示例编排已载入：' + S.project.overlays.length + ' 张卡');
+        }
+        catch (e) { toast('这个文件不是动效编排：' + e.message, true); }
+      }).catch(e => toast('读取失败：' + e.message, true));
+    } else getAsset(id);
+  }
+  function openAsset(id) {
+    const a = findAsset(id); if (!a) return;
+    const host = $('#modalHost');
+    let body;
+    if (a.kind === 'image') body = '<img class="luma-asset-view" src="' + esc(a.url) + '" alt="' + esc(a.name) + '">';
+    else if (a.kind === 'video') body = '<video class="luma-asset-view" src="' + esc(a.url) + '" controls muted playsinline></video>';
+    else if (a.kind === 'audio') body = '<audio class="luma-asset-view" src="' + esc(a.url) + '" controls></audio>';
+    else if (a.kind === 'text') body = '<pre class="luma-asset-text" id="assetText">读取中…</pre>';
+    else body = '<div class="luma-empty"><strong>' + esc(a.name) + '</strong><p>' + esc(a.group) + ' · ' + fsize(a.bytes) + '，点「下载」取原文件。</p></div>';
+    // 和卡片上的按钮保持一致：不能进工程的就不显示「加入工程」。
+    const canUse = ['image', 'video', 'audio', 'font'].includes(a.kind) || (/\.json$/i.test(a.name) && /overlay|demo/i.test(a.path));
+    host.innerHTML = '<div class="luma-modal-bg" id="assetModal"><div class="luma-modal luma-modal-wide"><div class="luma-modal-head"><strong>' + esc(a.name) + '</strong><button data-act="assetClose">×</button></div>' +
+      '<p>' + esc(a.repoLabel + ' / ' + a.path) + ' · ' + fsize(a.bytes) + ' · ' + esc(a.group) + '</p>' + body +
+      '<div class="luma-card-actions" style="padding:12px 0 0"><button data-assetget="' + esc(a.id) + '">下载原文件</button>' +
+      (canUse ? '<button data-assetuse="' + esc(a.id) + '">加入工程</button>' : '') + '</div></div></div>';
+    if (a.kind === 'text') fetch(a.url).then(r => r.text()).then(t => { const el = $('#assetText'); if (el) el.textContent = t.slice(0, 60000); }).catch(e => { const el = $('#assetText'); if (el) el.textContent = '读取失败：' + e.message; });
+  }
 
   function previewNative(id) {
     const g = (D.nativeGroups || []).find(x => x.id === id) || {};
@@ -902,7 +1680,7 @@
     S.showcaseId = (D.showcase || []).find(s => SHOWCASE[s.id])?.id || null;
     location.hash = 'app';
     document.title = '叠光 LumaStack · 工作台';
-    applyTheme(); render(); cacheImages();
+    applyTheme(); render(); cacheImages(); void restoreStoredMedia(S.project);
     if (!raf) raf = requestAnimationFrame(tick);
     window.scrollTo(0, 0);
   }
@@ -918,19 +1696,219 @@
   window.addEventListener('hashchange', () => { if (location.hash === '#app' && $('#app')?.hidden) enterApp(); });
 
   /* ══════════ 16. 启动 ══════════ */
+  /* 刷新或重开页面后，把还没结束的出片任务接回来。
+     出片要跑几分钟，用户很可能中途刷新——不接回来就只能重新提交，白等一遍。 */
+  async function resumeExportJob() {
+    let id = null, at = 0;
+    try {
+      id = localStorage.getItem('lumaExportJob');
+      at = Number(localStorage.getItem('lumaExportAt')) || 0;
+    } catch { return; }
+    if (!id) return;
+    // 超过 6 小时的记录直接丢——服务端早就清理了，问了也是白问。
+    if (at && Date.now() - at > 6 * 3600 * 1000) {
+      try { localStorage.removeItem('lumaExportJob'); localStorage.removeItem('lumaExportAt'); } catch { /* 无所谓 */ }
+      return;
+    }
+    const cfg = localConfig();
+    if (!cfg || !cfg.native) { S.notice = '上次有个出片任务没跑完，但本机出片服务还没连上。启动服务后重新打开本页可以接着看。'; paintNotices(); return; }
+    const base = cfg.native.replace(/\/$/, '');
+    try {
+      const res = await fetch(base + '/api/job/' + encodeURIComponent(id));
+      if (res.status === 404) {
+        S.notice = '上次那个出片任务已经找不到了（服务重启过或临时文件被清理）。要的话重新点出片。';
+        try { localStorage.removeItem('lumaExportJob'); localStorage.removeItem('lumaExportAt'); } catch { /* 无所谓 */ }
+        paintNotices();
+        return;
+      }
+      const s = await res.json();
+      if (s.status === 'running') {
+        S.exportJob = id;
+        S.exportMsg = '接着上次的任务：' + (s.message || '渲染中') + ' · ' + (s.progress || 0) + '%';
+        S.notice = '上次的出片任务还在跑，已经接着等了。不想要可以关掉本页，任务照样在后台跑完。';
+        S.exportBusy = true; S.exportOpen = true;
+        paintExport();
+        // 光显示不算接上——要继续盯着，否则进度会卡在接回时那一刻。
+        keepWatching(id, base);
+      } else if (s.status === 'done' && s.url) {
+        S.exportMsg = '上次的出片任务已经完成';
+        S.exportUrl = base + s.url;
+        S.notice = '上次的出片任务已经跑完，成片可以下载了。';
+        try { localStorage.removeItem('lumaExportJob'); localStorage.removeItem('lumaExportAt'); } catch { /* 无所谓 */ }
+        S.exportOpen = true; paintExport();
+      } else if (s.status === 'error') {
+        S.notice = '上次的出片任务失败了：' + (s.error || '原因不明') + '。';
+        try { localStorage.removeItem('lumaExportJob'); localStorage.removeItem('lumaExportAt'); } catch { /* 无所谓 */ }
+      }
+      paintNotices();
+    } catch { /* 服务没起来，静默跳过，不打扰用户 */ }
+  }
+
+  /* 接回任务后继续盯着它跑完。
+     不这么做的话，用户看到的进度会永远停在接回的那一刻。 */
+  async function keepWatching(id, base) {
+    try {
+      for (let i = 0; i < 3600; i++) {
+        await new Promise(r => setTimeout(r, 3000));
+        const st = await fetch(base + '/api/job/' + encodeURIComponent(id));
+        if (st.status === 404) {
+          S.exportMsg = '这个出片任务已经找不到了（服务重启过或临时文件被清理）。';
+          S.notice = '任务没了，要的话重新点出片。';
+          try { localStorage.removeItem('lumaExportJob'); localStorage.removeItem('lumaExportAt'); } catch { /* 无所谓 */ }
+          S.exportBusy = false; paintExport(); paintNotices();
+          return;
+        }
+        const s = await st.json();
+        if (s.status === 'error') {
+          S.exportMsg = '出片没成功：' + (s.error || '原因不明');
+          try { localStorage.removeItem('lumaExportJob'); localStorage.removeItem('lumaExportAt'); } catch { /* 无所谓 */ }
+          S.exportBusy = false; paintExport(); toast(S.exportMsg, true);
+          return;
+        }
+        S.exportMsg = (s.message || '渲染中') + ' · ' + (s.progress || 0) + '%';
+        if (s.status === 'done') {
+          const extra = s.overlaid ? '（已叠上 ' + s.overlaid.cards + ' 张动效卡）' : '';
+          S.exportMsg = '成片已生成' + extra + '，点下面下载或预览';
+          S.exportUrl = base + (s.url || '');
+          S.exportBusy = false;
+          try { localStorage.removeItem('lumaExportJob'); localStorage.removeItem('lumaExportAt'); } catch { /* 无所谓 */ }
+          paintExport(); toast('完整成片已生成' + extra);
+          return;
+        }
+        paintExport();
+      }
+    } catch { /* 服务断了就安静停下，用户下次打开会再问一次 */ }
+    S.exportBusy = false; paintExport();
+  }
+
   function boot() {
     // 检查依赖是否都到位，缺了就在页面里明说，不留空壳
     const missing = [];
     if (!window.LumaData) missing.push('bundle.js');
     if (!window.CardRenderers || !Object.keys(window.CardRenderers).length) missing.push('cards.js');
     if (missing.length) { console.error('叠光：缺少资源', missing); document.body.insertAdjacentHTML('afterbegin', '<div style="padding:16px;background:#ba2623;color:#fff;font:14px sans-serif">资源没载入：' + missing.join('、') + '，请确认 assets 目录完整。</div>'); return; }
-    // 让落地页的按钮即使被别的脚本处理过也能进工作台
-    $$('[data-action="enter-app"]').forEach(b => b.addEventListener('click', e => { e.preventDefault(); enterApp(); }));
+    // 使用上方统一的点击委托；重复绑定会导致进入工作台两次。
     if (location.hash === '#app') enterApp();
+    resumeExportJob();
+    // 供能操作此页面的 Agent 调用。它是页面内接口，不是云端 HTTP 或 MCP 服务。
+    window.LumaAgent = Object.freeze({
+      manifest() {
+        const cfg = localConfig();
+        return {
+          name: '叠光网页工作台', version: 2, transport: 'browser-javascript',
+          operations: ['catalog', 'getProject', 'validateProject', 'replaceProject', 'scenes', 'renderCheck', 'render', 'renderStatus'],
+          nativeRender: {
+            available: !!(cfg && cfg.native),
+            endpoint: (cfg && cfg.native) || null,
+            note: '本机开源出片服务，不需要公子视频屋桌面软件',
+          },
+          mcpBridge: {
+            available: true,
+            path: 'agent-bridge/bridge.mjs',
+            tools: ['native-health', 'native-scenes', 'native-check', 'native-render', 'native-status'],
+            note: '任何支持 MCP 的 Agent 可通过该桥直接出片，见 agent-bridge/README.md',
+          },
+          limitations: [
+            '网页内接口只在本页面打开时可用，需要 Agent 能操作此页面的浏览器连接',
+            '云端 Agent 请改用 agent-bridge/bridge.mjs（MCP stdio）',
+            '出片较慢，媒体位越多越慢',
+          ],
+        };
+      },
+      catalog() {
+        return { cards: Object.entries(CARDS).map(([id, def]) => ({ id, name: def.name, group: def.group })), scenes: Object.entries(NATIVE).map(([id, def]) => ({ id, name: def.name })), assets: ((window.LumaAssets || {}).items || []).map(({ id, name, kind, url, repo }) => ({ id, name, kind, url, repo })) };
+      },
+      /* 27 组原生场景：时长、字段数、是否需要媒体素材。 */
+      scenes() {
+        // 每个媒体位到底要几张，跟出片服务保持同一份口径。
+        const counts = { wall: 62, feedback: 10, banner: 1 };
+        const n = p => counts[p] || 1;
+        return (D.nativeSceneList || []).map(s => {
+          const ports = s.mediaPorts || [];
+          const total = ports.reduce((a, p) => a + n(p), 0);
+          return {
+            id: s.id, name: s.name, duration: s.duration,
+            fields: (s.fields || []).length,
+            needsMedia: ports.length > 0,
+            mediaPorts: ports,
+            mediaCounts: Object.fromEntries(ports.map(p => [p, n(p)])),
+            mediaTotal: total,
+            note: ports.length ? '需要 ' + total + ' 个图片或视频，可用演示素材补齐' : '填文字即可出片',
+          };
+        });
+      },
+      getProject() { if (!S.project) throw new Error('请先打开工作台'); return deep(S.project); },
+      validateProject(input) { return validateProject(input); },
+      /* 出片前预检：能不能被引擎接受，不渲染。 */
+      async renderCheck(opts) {
+        const cfg = localConfig();
+        if (!cfg || !cfg.native) throw new Error('本机出片服务没有配置');
+        const project = await nativeRequest();
+        // 显式传了就以传入的为准，不许被界面上的开关悄悄盖掉。
+        if (opts && typeof opts.useDemoMedia === 'boolean') project.useDemoMedia = opts.useDemoMedia;
+        if (opts && (opts.textPolicy === 'strict' || opts.textPolicy === 'clip')) project.textPolicy = opts.textPolicy;
+        const res = await fetch(cfg.native.replace(/\/$/, '') + '/api/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project }) }).catch(e => { throw new Error(friendlyNetError(e, cfg.native)); });
+        const body = await res.json();
+        // 预检时就把"叠卡会怎样"告诉 Agent，免得提交完才发现卡在片子外。
+        if (opts && opts.mixOverlays === true) {
+          const cards = project.overlays || [];
+          const dur = Number(body.duration) || 0;
+          const active = cards.filter(c => Number(c.end) > 0 && Number(c.start) < dur);
+          body.mixPreview = {
+            cards: cards.length,
+            willMix: active.length > 0,
+            activeCards: active.length,
+            note: !cards.length ? '工程里没有动效卡'
+              : (!active.length ? '所有卡都在片子时长之外，出片时会被跳过' : '出片时会叠 ' + active.length + ' 张卡'),
+          };
+        }
+        return body;
+      },
+      /* 提交出片，返回任务号；随后用 renderStatus 查询。 */
+      async render(opts) {
+        const cfg = localConfig();
+        if (!cfg || !cfg.native) throw new Error('本机出片服务没有配置');
+        const project = await nativeRequest();
+        if (opts && typeof opts.useDemoMedia === 'boolean') project.useDemoMedia = opts.useDemoMedia;
+        if (opts && (opts.textPolicy === 'strict' || opts.textPolicy === 'clip')) project.textPolicy = opts.textPolicy;
+        // 要带动效卡出片，必须显式说 true——默认不改变原有行为。
+        if (opts && opts.mixOverlays === true) project.mixOverlays = true;
+        const res = await fetch(cfg.native.replace(/\/$/, '') + '/api/render', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project }) }).catch(e => { throw new Error(friendlyNetError(e, cfg.native)); });
+        const body = await res.json();
+        // Agent 提交的也要记下来，刷新后能接回来。
+        if (body && body.id) {
+          try { localStorage.setItem('lumaExportJob', body.id); localStorage.setItem('lumaExportAt', String(Date.now())); } catch { /* 存不下算了 */ }
+        }
+        // 说清这次会不会叠卡，Agent 不用回头猜。
+        if (opts && opts.mixOverlays === true) {
+          body.willMixOverlays = (project.overlays || []).length > 0;
+          body.overlayCount = (project.overlays || []).length;
+          if (!body.willMixOverlays) body.note = '工程里没有动效卡，这次只出场景';
+        }
+        return body;
+      },
+      async renderStatus(id) {
+        const cfg = localConfig();
+        if (!cfg || !cfg.native) throw new Error('本机出片服务没有配置');
+        if (typeof id !== 'string' || !/^[a-zA-Z0-9-]{8,64}$/.test(id)) throw new Error('任务号无效');
+        const res = await fetch(cfg.native.replace(/\/$/, '') + '/api/job/' + encodeURIComponent(id)).catch(e => { throw new Error(friendlyNetError(e, cfg.native)); });
+        const body = await res.json();
+        // 把 HTTP 状态一并给出，Agent 才能区分「任务不存在」和「任务正常但还没完成」。
+        return Object.assign({ httpStatus: res.status, taskGone: res.status === 404 }, body);
+      },
+      replaceProject(input) {
+        if (!S.project) throw new Error('请先打开工作台');
+        const next = validateProject(input);
+        commit(() => { S.project = next; S.time = 0; S.sel = null; S.tab = 'make'; setPlaying(false); });
+        return { ok: true, name: next.name, scenes: next.scenes.length, overlays: next.overlays.length };
+      },
+    });
     // 暴露给验收脚本
     window.__LumaApp = {
       state: S, enter: enterApp, exit: exitApp, render, repaint, drawFrame, lint, duration,
       addCard, addScene, loadDemo, exportJSON, exportFrame, exportFrames, validateProject, srtToProject,
+      // 供 Agent 与验收使用：把当前工程换算成原版可出片的格式
+      toOriginalProject, sceneDuration, WEB_TO_ORIGINAL, translateParams, sceneControls, effectDef,
       cardCount: Object.keys(CARDS).length, showcaseCount: Object.keys(SHOWCASE).length,
       nativeCount: Object.keys(NATIVE).length, groups: GROUPS.length,
       version: (D.source || {}).overlayStudio || D.version,

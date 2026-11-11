@@ -500,9 +500,18 @@
 
 /* 导出弹窗 */
 .luma-modal-bg { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: rgba(0,0,0,.5); backdrop-filter: blur(4px); }
-.luma-modal { width: min(440px, 100%); padding: 24px; border: 1px solid var(--ms-border-strong); border-radius: 16px; background: var(--ms-bg); box-shadow: 0 24px 64px rgba(0,0,0,.3); }
-.luma-modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; font-size: 18px; }
-.luma-modal-head button { font-size: 20px; color: var(--ms-muted); }
+/* 弹窗容器。变量在弹窗上下文里可能取不到，所以给足兜底值，
+   否则会变成黑底黑字。light 主题（默认）用白底深字。 */
+.luma-modal {
+  width: min(440px, 100%); padding: 24px;
+  border: 1px solid var(--ms-border-strong, rgba(0, 0, 0, 0.12));
+  border-radius: 16px;
+  background: var(--ms-bg, #ffffff);
+  color: var(--ms-text, #16181d);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .3);
+}
+.luma-modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; font-size: 18px; color: inherit; }
+.luma-modal-head button { font-size: 20px; color: var(--ms-muted, #6b7280); }
 .luma-modal > p { margin: 0 0 16px; color: var(--ms-muted); font-size: 12px; line-height: 1.6; }
 .luma-export-list { display: grid; gap: 8px; }
 .luma-export-list button { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; height: auto; padding: 12px 14px; border-radius: 8px; text-align: left; white-space: normal; }
@@ -522,4 +531,155 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .luma-card { transition: none; }
+}
+
+/* 全量开源素材库 */
+.luma-modal-wide { width: min(920px, 100%); max-height: 86vh; overflow: auto; }
+.luma-asset-view { display: block; width: 100%; max-height: 56vh; object-fit: contain; border: 1px solid var(--ms-border); border-radius: 8px; background: #0d1118; }
+.luma-asset-text { max-height: 52vh; margin: 0; padding: 16px; overflow: auto; border: 1px solid var(--ms-border); border-radius: 8px; background: var(--ms-side); color: var(--ms-ink); font: 12px/1.6 "Geist Mono", Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+.luma-spec small { display: block; margin-top: 4px; color: var(--ms-faint); font-size: 11px; font-weight: 400; }
+.luma-thumb video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.luma-page .ms-wide-button { justify-content: center; margin-top: 16px; border: 1px solid var(--ms-border-strong); }
+
+/* 出片时的演示素材开关 */
+/* 出片时的演示素材开关。
+   导出弹窗是白底（见上面的 .luma-modal 兜底），所以这里用浅底深字。
+   不依赖 --ms-text 一类的变量——在弹窗上下文里可能取不到，会变成黑底黑字看不见。 */
+.luma-demo-toggle {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 10px 12px; margin: 4px 0 10px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  border-radius: 8px;
+  cursor: pointer;
+  background: rgba(51, 156, 255, 0.07);
+  color: #16181d;
+}
+.luma-demo-toggle:hover { background: rgba(51, 156, 255, 0.12); }
+.luma-demo-toggle input {
+  flex-shrink: 0; margin-top: 2px; width: 15px; height: 15px;
+  accent-color: #339cff; cursor: pointer;
+}
+.luma-demo-toggle span {
+  font-size: 13px; line-height: 1.5;
+  color: #16181d; font-weight: 500;
+}
+
+/* 画面质量选择：两档并排，选中的高亮。 */
+.luma-quality { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; }
+.luma-quality > span { font-size: 13px; color: #4b5563; flex-shrink: 0; }
+.luma-quality-opts { display: flex; gap: 6px; }
+.luma-quality-opts button {
+  height: auto; padding: 6px 12px; font-size: 12px; border-radius: 6px;
+  border: 1px solid rgba(0, 0, 0, 0.16); background: #fff; color: #16181d; cursor: pointer;
+}
+.luma-quality-opts button:hover { border-color: rgba(51, 156, 255, 0.55); }
+.luma-quality-opts button.is-on {
+  border-color: #339cff; color: #0b63c4; background: rgba(51, 156, 255, 0.10); font-weight: 600;
+}
+
+/* 文字超限说明：列清楚现在是什么、若缩短会变成什么。 */
+.luma-text-issues {
+  margin: 0 0 12px; padding: 12px;
+  border: 1px solid rgba(245, 166, 35, 0.45);
+  border-radius: 8px; background: rgba(245, 166, 35, 0.08);
+  color: #16181d; font-size: 12px; line-height: 1.6;
+}
+.luma-text-issues > p { margin: 0 0 8px; }
+.luma-text-issue { padding: 8px 0; border-top: 1px solid rgba(0, 0, 0, 0.1); }
+.luma-text-issue:first-of-type { border-top: 0; }
+.luma-text-issue strong { display: block; font-weight: 600; margin-bottom: 4px; }
+.luma-text-issue div { display: flex; gap: 8px; align-items: flex-start; margin-top: 3px; }
+.luma-text-issue span { flex-shrink: 0; color: #6b7280; }
+.luma-text-issue code {
+  display: block; padding: 2px 6px; border-radius: 4px;
+  background: rgba(0, 0, 0, 0.06); word-break: break-all;
+  font: 12px/1.5 "Geist Mono", Consolas, monospace;
+}
+.luma-text-issues button { margin-top: 10px; }
+/* 万一弹窗落在深色底上，反相处理，保证任何情况下都看得见。 */
+.luma-modal.is-dark .luma-demo-toggle {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+.luma-modal.is-dark .luma-demo-toggle span { color: #f2f4f7; }
+.luma-tag.is-ok { border-color: color-mix(in srgb, var(--ms-accent) 45%, transparent); color: var(--ms-accent); }
+.luma-tag.is-warn { border-color: var(--ms-border-strong); color: var(--ms-muted); }
+
+/* ════════ 小屏可用性：原版工作台按桌面设计，这里补 768 / 375 两档，
+   让窄屏也能操作，而不是横向溢出到看不见（验收实测 768 溢出 160px、375 溢出 554px）。 ════════ */
+@media (max-width: 920px) {
+  /* 放开写死的 920px 最小宽度和裁切，改成纵向排列 + 允许页面滚动 */
+  .ms-app {
+    min-width: 0;
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .ms-sidebar { border-right: 0; border-bottom: 1px solid var(--ms-border); max-height: 46vh; }
+  .ms-nav { flex-direction: row; overflow-x: auto; padding-bottom: 8px; }
+  .ms-nav button { flex: 0 0 auto; white-space: nowrap; }
+  .ms-workspace { min-height: 0; }
+  .ms-header { height: auto; min-height: 46px; flex-wrap: wrap; padding: 8px 12px; gap: 8px; }
+  .ms-project-title { flex: 1 1 100%; }
+  .ms-project-title input { width: 100%; }
+  .ms-project-title > span { display: none; }
+  .ms-header-actions { flex-wrap: wrap; width: 100%; }
+  .ms-editor { grid-template-columns: minmax(0, 1fr); }
+  .ms-inspector { border-left: 0; border-top: 1px solid var(--ms-border); max-height: 60vh; overflow: auto; }
+  .ms-editor:not(.is-inspector-hidden) > .ms-inspector { display: flex; }
+  .ms-center { padding: 0 12px; overflow: visible; }
+  .ms-preview-area { min-height: 220px; }
+  .ms-stage-viewport { width: 100%; max-height: none; }
+  .ms-timeline { padding-block: 12px; }
+  .ms-player { flex-wrap: wrap; gap: 8px; }
+  .ms-player input[type="range"] { flex: 1 1 100%; order: 9; }
+  .ms-player-hint { display: none; }
+  .luma-lint { position: static; width: auto; max-height: none; margin: 12px; right: auto; bottom: auto; }
+  .luma-page { padding: 16px 12px 40px; overflow: visible; }
+  .luma-page-head { flex-direction: column; gap: 12px; }
+  .luma-head-actions { width: 100%; flex-wrap: wrap; }
+  .luma-grid, .luma-grid-sm { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .luma-spec { grid-template-columns: 1fr; }
+  .luma-showcase-layout { grid-template-columns: 1fr; }
+  .luma-modal { padding: 16px; }
+  .luma-modal-wide { max-height: 80vh; }
+}
+
+@media (max-width: 480px) {
+  .ms-app { font-size: 13px; }
+  .ms-brand { height: 40px; padding: 0 12px; }
+  .ms-sidebar { max-height: 40vh; }
+  .ms-nav { gap: 4px; padding: 0 6px 8px; }
+  /* 原来 28px 太矮，手指点不准。手机上按 36px 走，接近通行建议。 */
+  .ms-nav button { height: 36px; padding: 0 10px; font-size: 13px; }
+  .ms-library-scroll { max-height: 24vh; }
+  .ms-header-actions button { padding-inline: 8px; font-size: 13px; }
+  .ms-preview-area { min-height: 170px; }
+  .ms-overlay-clip { font-size: 10px; }
+  .ms-clip small { display: none; }
+  .luma-grid, .luma-grid-sm { grid-template-columns: 1fr 1fr; }
+  .luma-card-body strong { font-size: 13px; }
+  .luma-page-head h1 { font-size: 20px; }
+  .luma-export-list button { padding: 10px 12px; }
+  .luma-asset-text { font-size: 11px; padding: 12px; }
+  /* 弹窗在手机上要能装下，不能比屏幕还宽。
+     box-sizing 必须显式设，否则 width:100% 加 padding 会撑破容器。 */
+  .luma-modal { width: 100%; max-width: 100%; padding: 16px; border-radius: 12px; box-sizing: border-box; }
+  .luma-modal-bg { padding: 12px; align-items: flex-start; overflow-y: auto; box-sizing: border-box; }
+  .luma-modal-head { font-size: 16px; }
+  .luma-export-list { gap: 6px; min-width: 0; }
+  .luma-demo-toggle { padding: 9px 10px; }
+  .luma-demo-toggle span { font-size: 12px; }
+  /* 手机上所有可点的按钮至少 34px 高，否则手指容易点错。
+     只抬高按钮，不动布局里其他元素。 */
+  .ms-app button, .luma-page button { min-height: 34px; }
+  .ms-clip, .ms-overlay-clip { min-height: 30px; }
+}
+
+/* 弹窗在中小屏幕上不超过可视宽度，避免横向溢出。 */
+@media (max-width: 920px) {
+  .luma-modal { width: min(440px, calc(100vw - 32px)); box-sizing: border-box; }
+  .luma-modal-bg { padding: 16px; box-sizing: border-box; }
 }
