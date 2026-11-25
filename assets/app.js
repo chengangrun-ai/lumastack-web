@@ -13,7 +13,7 @@
   const uid = p => p + '-' + Math.random().toString(36).slice(2, 10);
   const fmt = t => { const m = Math.floor(t / 60), s = Math.floor(t % 60), d = Math.floor((t % 1) * 10); return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0') + '.' + d; };
   const fsize = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n > 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
-  const deep = o => JSON.parse(JSON.stringify(o));
+  const deep = o => structuredClone(o);
   const D = window.LumaData || {};
   const CARDS = window.CardRenderers || {};
   const GROUPS = window.CardGroups || [];
@@ -196,7 +196,7 @@
       if (/占位|TODO|待填|示例文字|Your text|Lorem/i.test(txt)) out.push({ id, level: 'warn', text: '「' + (def.name || c.kind) + '」还留着占位文案' });
       if (c.start < 0) out.push({ id, level: 'error', text: '「' + (def.name || c.kind) + '」开始时间为负' });
     });
-    const sorted = [...p.overlays].sort((a, b) => a.start - b.start);
+    const sorted = p.overlays.toSorted((a, b) => a.start - b.start);
     for (let i = 1; i < sorted.length; i++) {
       const a = sorted[i - 1], b = sorted[i];
       if (b.start < a.end - 0.2 && (CARDS[a.kind] || {}).group === (CARDS[b.kind] || {}).group) {
@@ -784,7 +784,7 @@
       case 'redo': redo(); break;
       case 'save': exportJSON(); break;
       case 'export': S.exportOpen = true; $('#modalHost').innerHTML = modalExport(); paintExport(); break;
-      case 'exportClose': S.exportOpen = false; $('#modalHost').innerHTML = ''; break;
+      case 'exportClose': S.exportOpen = false; $('#modalHost').replaceChildren(); break;
       case 'import': $('#fileImport').click(); break;
       case 'theme': S.theme = isDark() ? 'light' : 'dark'; localStorage.setItem('lumaTheme', S.theme); applyTheme(); render(); toast('外观已切成' + (isDark() ? '暗色' : '亮色')); break;
       case 'play': setPlaying(!S.playing); break;
@@ -837,14 +837,14 @@
     const th = t.closest('[data-theme-set]'); if (th) { S.theme = th.dataset.themeSet; localStorage.setItem('lumaTheme', S.theme); applyTheme(); render(); return; }
     const ex = t.closest('[data-export]'); if (ex) {
       const k = ex.dataset.export;
-      if (k === 'json') { exportJSON(); S.exportOpen = false; $('#modalHost').innerHTML = ''; }
+      if (k === 'json') { exportJSON(); S.exportOpen = false; $('#modalHost').replaceChildren(); }
       else if (k === 'frame') { exportFrame(); }
       else if (k === 'frames') exportFrames();
       else if (k === 'webm') exportWebM();
       return;
     }
     const a = t.closest('[data-act]'); if (a) { act(a.dataset.act, a); return; }
-    if (t.id === 'exportModal') { S.exportOpen = false; $('#modalHost').innerHTML = ''; }
+    if (t.id === 'exportModal') { S.exportOpen = false; $('#modalHost').replaceChildren(); }
   });
   document.addEventListener('input', e => {
     const t = e.target;
@@ -909,7 +909,7 @@
   function exitApp() {
     const app = $('#app'), landing = $('#landing');
     setPlaying(false);
-    if (app) { app.hidden = true; app.innerHTML = ''; }
+    if (app) { app.hidden = true; app.replaceChildren(); }
     if (landing) landing.hidden = false;
     history.replaceState(null, '', location.pathname + location.search);
     document.title = '叠光 LumaStack · 把字幕变成动效层';
