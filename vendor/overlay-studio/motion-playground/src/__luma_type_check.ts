@@ -1,0 +1,27 @@
+/* 自动生成，检查完即删。由 gongzi-web-test/oracle/type-check.mjs 写入 */
+import { parseOverlay, type OverlayDoc } from "./overlay/types";
+
+const raw: unknown = {"version":1,"theme":"dark","glow":false,"cards":[{"id":"card-1","kind":"chapter-bar","start":0,"end":2.5,"params":{"position":"center","offsetX":0,"offsetY":0,"chapters":"开场 0 | 问题 1.5 | 做法 3 | 结论 4.5","accent":"#339cff","theme":"dark"}},{"id":"card-2","kind":"pin-board","start":3,"end":5.5,"params":{"position":"center","offsetX":0,"offsetY":0,"title":"这期讲三件事","points":"卡片提前做好|AI 只挑卡|改动不用重做","accent":"#ff6a45"}},{"id":"card-3","kind":"caption-track","start":6,"end":8.5,"params":{"position":"center","offsetX":0,"offsetY":0,"lines":"把字幕变成动效层|Turn subtitles into motion","kicker":"字幕 / CAPTIONS","accent":"#339cff"}},{"id":"card-4","kind":"stat-proof","start":9,"end":11.5,"params":{"position":"center","offsetX":0,"offsetY":0,"value":63.7,"unit":"%","label":"的创作者每周都要改动效","source":"来自 1,204 份问卷","accent":"#339cff"}},{"id":"card-5","kind":"ring-metric","start":12,"end":14.5,"params":{"position":"center","offsetX":0,"offsetY":0,"value":82,"max":100,"unit":"%","label":"让重点被看见","kicker":"ATTENTION","accent":"#ff6a45"}},{"id":"card-6","kind":"odometer","start":15,"end":17.5,"params":{"position":"center","offsetX":0,"offsetY":0,"value":28416,"unit":"次","label":"本期动效被复用","prefix":"","accent":"#339cff"}},{"id":"card-7","kind":"rank-bars","start":18,"end":20.5,"params":{"position":"center","offsetX":0,"offsetY":0,"title":"最常改的地方","items":"颜色 82|位置 64|字号 47|时长 31","accent":"#339cff"}},{"id":"card-8","kind":"growth-curve","start":21,"end":23.5,"params":{"position":"center","offsetX":0,"offsetY":0,"title":"复用次数逐月变化","values":"12|20|18|34|41|58|72|91","accent":"#ff6a45"}},{"id":"card-9","kind":"versus-card","start":24,"end":26.5,"params":{"position":"center","offsetX":0,"offsetY":0,"heading":"两种做法","left":"让 AI 现场发挥","right":"从做好的卡里挑","conclusion":"选能改的那个","accent":"#339cff"}},{"id":"card-10","kind":"quote-lockup","start":27,"end":29.5,"params":{"position":"center","offsetX":0,"offsetY":0,"text":"你说了算","kicker":"KEY IDEA","author":"叠光工作台","accent":"#ff6a45"}},{"id":"card-11","kind":"punch-pill","start":30,"end":32.5,"params":{"position":"center","offsetX":0,"offsetY":0,"text":"零 token","sub":"改一次不用重新生成","accent":"#ff6a45"}},{"id":"card-12","kind":"step-timeline","start":33,"end":35.5,"params":{"position":"center","offsetX":0,"offsetY":0,"title":"三步出片","steps":"挑卡片|对时间|导透明层","accent":"#339cff"}},{"id":"card-13","kind":"checklist","start":36,"end":38.5,"params":{"position":"center","offsetX":0,"offsetY":0,"title":"发布前检查","items":"占位文案都换掉|时间没有越界|没有快闪|留了空白段","accent":"#5ad48a"}},{"id":"card-14","kind":"term-card","start":39,"end":41.5,"params":{"position":"center","offsetX":0,"offsetY":0,"term":"透明动效层","en":"Overlay layer","definition":"只含动效、背景透明的画面层，盖在原片上不改变原片一帧。","accent":"#339cff"}},{"id":"card-15","kind":"ui-callout","start":42,"end":44.5,"params":{"position":"center","offsetX":0,"offsetY":0,"label":"点这里改颜色","hint":"改哪变哪，别的地方一个像素不动","accent":"#339cff"}},{"id":"card-16","kind":"blur-text","start":45,"end":47.5,"params":{"position":"center","offsetX":0,"offsetY":0,"text":"口播视频最头疼的|是后期动效","accent":"#339cff"}},{"id":"card-17","kind":"type-shift","start":48,"end":50.5,"params":{"position":"center","offsetX":0,"offsetY":0,"text":"叠光 LUMASTACK","kicker":"TYPING","accent":"#ff6a45"}},{"id":"card-18","kind":"entity-chips","start":51,"end":53.5,"params":{"position":"center","offsetX":0,"offsetY":0,"name":"一页枝鸥","role":"口播创作者","tags":"每周更新|知识区|AI native","accent":"#339cff"}},{"id":"card-19","kind":"focus-card","start":54,"end":56.5,"params":{"position":"center","offsetX":0,"offsetY":0,"label":"把镜头推到这句话","accent":"#ff6a45"}},{"id":"card-20","kind":"terminal-3d","start":57,"end":59.5,"params":{"position":"center","offsetX":0,"offsetY":0,"title":"叠光 · 构建","lines":"$ npm run build|✓ 26 张动效卡已就绪|✓ 逐帧渲染器就绪|✓ 导出管线就绪|→ 开始制作","accent":"#5ad48a"}},{"id":"card-21","kind":"constellation","start":60,"end":62.5,"params":{"position":"center","offsetX":0,"offsetY":0,"title":"关系网","accent":"#339cff"}},{"id":"card-22","kind":"flow-timeline","start":63,"end":65.5,"params":{"position":"center","offsetX":0,"offsetY":0,"title":"内容流动","steps":"字幕|编排|微调|导出","accent":"#ff6a45"}},{"id":"card-23","kind":"marker-highlight","start":66,"end":68.5,"params":{"position":"center","offsetX":0,"offsetY":0,"text":"改一个字就行","accent":"#f5c451"}},{"id":"card-24","kind":"neon-trace","start":69,"end":71.5,"params":{"position":"center","offsetX":0,"offsetY":0,"text":"叠光","accent":"#ff6a45"}},{"id":"card-25","kind":"particle-burst","start":72,"end":74.5,"params":{"position":"center","offsetX":0,"offsetY":0,"text":"重点来了","accent":"#ff6a45"}},{"id":"card-26","kind":"stamp-slam","start":75,"end":77.5,"params":{"position":"center","offsetX":0,"offsetY":0,"text":"已核对","accent":"#ff6a45"}}]};
+
+// 必须被原版类型系统接受
+const result = parseOverlay(raw);
+
+if (result.error) {
+  console.log("原版拒绝了我的工程: " + result.error);
+  process.exit(1);
+}
+
+const d: OverlayDoc = result.doc!;
+console.log("被原版接受，卡片数 " + d.cards.length);
+
+// 逐张卡检查字段类型是否与原版 OverlayCard 兼容
+for (const c of d.cards) {
+  const id: string = c.id;
+  const kind: string = c.kind;
+  const start: number = c.start;
+  const end: number = c.end;
+  const params: Record<string, unknown> = c.params;
+  void id; void kind; void start; void end; void params;
+}
+console.log("全部字段类型与 OverlayCard 兼容");
+export {};

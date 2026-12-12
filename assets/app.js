@@ -42,6 +42,12 @@
     tab: 'make', subTab: 'cards', time: 2.4, playing: false, sel: null,
     theme: localStorage.getItem('lumaTheme') || 'light',
     useDemoMedia: localStorage.getItem('lumaUseDemo') === '1',
+    // 安全区参考线开关：纯预览辅助，默认关，记住用户上次选没选
+    showGuides: localStorage.getItem('lumaGuides') === '1',
+    // 人物占位开关：没导入口播视频时画个人形，提醒别把卡放到脸上
+    showPerson: localStorage.getItem('lumaPerson') === '1',
+    // 时间轴横向缩放（1~8 倍）。窄屏挤在一起时放大看细节，只看不改时间。
+    tlZoom: Math.min(8, Math.max(1, Number(localStorage.getItem('lumaTlZoom') || 1))),
     renderQuality: Number(localStorage.getItem('lumaQuality') || 80),
     project: null, history: [], future: [],
     notice: '', error: '', libQuery: '',
@@ -233,9 +239,11 @@
     ctx.clearRect(0, 0, W, H);
     // 视频画布永远是深色，不受外壳亮暗主题影响（与桌面版一致）
     const themeNow = opts.theme || 'dark';
+    // 全局字体：整帧渲染前设一次，卡片里的文字就会用这个字族
+    if (HELPER && HELPER.setFont) HELPER.setFont(p && p.font);
     // 透明层只画动效；预览画面才铺背景和科技场景。
     if (!opts.transparent) stageBg(ctx, t, themeNow);
-    const env = { W, H, theme: themeNow, accent: opts.accent || ACCENT, orange: ORANGE, helper: HELPER };
+    const env = { W, H, theme: themeNow, accent: opts.accent || ACCENT, orange: ORANGE, helper: HELPER, ink: (p && p.inkColor) || undefined };
     if (opts.nativeOnly) {
       const sid = opts.nativeId; const def = NATIVE[sid];
       if (def) { try { def.draw(ctx, clamp(t, 0, def.duration || 8), Object.assign(deep(def.defaults || {}), opts.params || {}), env); } catch (e) { drawErr(ctx, e); } }
@@ -256,12 +264,51 @@
     }
     // 动效卡层：按时间排序，后加的画在上面
     const active = p.overlays.filter(c => t >= c.start && t < c.end);
+    /* 特效整体大小：所有卡一起放大缩小，围绕画面中心（和原版 fxScale 同一个意思）。
+       只缩卡片层，背景和场景不受影响。范围 0.5~1.6，没设就按 1。 */
+    const rawFx = Number(p && p.fxScale);
+    const fx = (Number.isFinite(rawFx) && rawFx >= 0.2 && rawFx <= 3) ? rawFx : 1;
+    if (active.length && fx !== 1) {
+      ctx.save();
+      ctx.translate(W / 2, H / 2);
+      ctx.scale(fx, fx);
+      ctx.translate(-W / 2, -H / 2);
+    }
     for (const c of active) {
       const def = CARDS[c.kind]; if (!def) continue;
       ctx.save();
-      try { def.draw(ctx, t - c.start, { ...c.params, __duration: c.end - c.start }, env); } catch (e) { drawErr(ctx, e); }
+      try {
+        /* 动画速度：把卡片内的流逝时间乘上倍速（和原版 FxSpeedScope 同一个意思）。
+           乘完要夹在卡片时长内——倍速 >1 时动画提前走完，应该停在结束态，
+           不能让它跑到 duration 之外画出怪样子。
+           注意：工程里没设这个值时必须是 1，不能拿 Number(undefined) 当结果（那是 NaN，
+           会把整卡的时间算成 NaN，画面直接坏掉）。 */
+        const rawSpeed = Number(p && p.animSpeed);
+        const speed = (Number.isFinite(rawSpeed) && rawSpeed > 0) ? rawSpeed : 1;
+        const span = c.end - c.start;
+        const localT = Math.min((t - c.start) * speed, span);
+        /* 落位与偏移（原版每张卡都有）：
+           position 决定整体靠上/居中/靠下/靠左/靠右，offsetX/offsetY 是像素微调。
+           这是"同屏两张卡别压在一起"的基础——没有它，卡永远画在同一个位置。
+           在卡片绘制最外层加一次平移，卡内坐标不用改。 */
+        const pr = c.params || {};
+        const pos = String(pr.position || pr.side || 'center');
+        const offX = Number(pr.offsetX) || 0;
+        const offY = Number(pr.offsetY) || 0;
+        // 落位换算成整体位移：上下各挪画面高度的 18%，左右各挪宽度的 18%
+        const posDX = (pos === 'left' ? -1 : pos === 'right' ? 1 : 0) * W * 0.18;
+        const posDY = (pos === 'top' ? -1 : pos === 'bottom' ? 1 : 0) * H * 0.18;
+        const needShift = posDX !== 0 || posDY !== 0 || offX !== 0 || offY !== 0;
+        if (needShift) { ctx.save(); ctx.translate(posDX + offX, posDY + offY); }
+        try {
+          def.draw(ctx, localT, { ...c.params, __duration: span }, env);
+        } finally {
+          if (needShift) ctx.restore();
+        }
+      } catch (e) { drawErr(ctx, e); }
       ctx.restore();
     }
+    if (active.length && fx !== 1) ctx.restore();   // 收掉特效整体大小那层缩放
     // 绑定的图片素材
     for (const a of (opts.transparent ? [] : (p.assets || []))) {
       if (a.kind === 'image' && a.bindStart != null && t >= a.bindStart && t < (a.bindEnd || a.bindStart + 5) && a.url) {
@@ -287,48 +334,190 @@
   function lint(p) {
     const out = [];
     const dur = duration(p);
+    /* 场景本身有多长——判断"卡超出片长"要用这个，不能用 duration()。
+       duration() 为了播放会把卡的结束时间也算进总时长，于是卡永远不算超界。
+       （原版的 over-duration 规则比的是外部传进来的视频时长，也是同一个道理。） */
+    const sceneDur = layoutScenes(p).reduce((a, s) => Math.max(a, s.end), 0);
     p.overlays.forEach((c, i) => {
       const def = CARDS[c.kind] || {};
+      /* 默认值可以外部覆盖。差分测试时两边要喂同一份默认值，
+         否则"值 === 默认值"的判定指向不同的东西，比出来的差异是假的。
+         正常运行时不覆盖，用卡片自己声明的默认值。
+         覆盖表里可以直接放 defaults 对象，也可以放含 defaults 的卡定义。 */
+      const injected = S.lintDefaults && S.lintDefaults[c.kind];
+      const defs = (injected && injected.defaults) || injected || def.defaults || {};
       const id = c.kind + ':' + c.id;
       if (c.end <= c.start) out.push({ id, level: 'error', text: '「' + (def.name || c.kind) + '」结束时间不晚于开始时间' });
-      if (c.end > dur + 0.01) out.push({ id, level: 'error', text: '「' + (def.name || c.kind) + '」超出整片时长' });
-      if (c.end - c.start < 0.8) out.push({ id, level: 'warn', text: '「' + (def.name || c.kind) + '」只出现 ' + (c.end - c.start).toFixed(1) + ' 秒，容易看成快闪' });
-      const txt = Object.values(c.params || {}).filter(v => typeof v === 'string').join(' ');
-      if (/占位|TODO|待填|示例文字|Your text|Lorem/i.test(txt)) out.push({ id, level: 'warn', text: '「' + (def.name || c.kind) + '」还留着占位文案' });
+      /* 超过片长。阈值照原版：end > duration + 0.5 才算越界（0.5 秒是留给
+         出片时最后半秒的容差，不是精确到毫秒的比较）。
+         原版比的是外部传进来的视频时长；网页版没有那条视频，就用场景总时长比。 */
+      if (sceneDur > 0 && c.end > sceneDur + 0.5) {
+        out.push({ id, level: 'error', text: '「' + (def.name || c.kind) + '」到 ' + c.end.toFixed(1) + ' 秒，超过片子本身的 ' + sceneDur.toFixed(1) + ' 秒，出片时后半段看不到' });
+      }
+      /* 驻留过短（快闪）。阈值和豁免卡型照原版 overlay/lint.ts 的 LINT_DEFAULTS：
+         minDwell=2 秒；chapter-bar（常驻章节条）和 caption-track（字幕层）本来就
+         可以只出现一瞬，不该报。 */
+      const DWELL_EXEMPT = ['chapter-bar', 'caption-track'];
+      if (!DWELL_EXEMPT.includes(c.kind) && c.end - c.start < 2) {
+        out.push({ id, level: 'warn', text: '「' + (def.name || c.kind) + '」只出现 ' + (c.end - c.start).toFixed(1) + ' 秒，容易看成快闪' });
+      }
+      /* 占位文案。判据照原版 overlay/lint.ts 的 isDemoCopy：
+         参数值必须"等于该控件的默认演示文案"，且这段文字本身像示例
+         （含示例词，或中文字符 ≥4 个）。
+         原版只报"值和默认值一样"的情况——用户主动改过的文案不算。 */
+      const isDemoCopy = s => {
+        if (!s) return false;
+        const cjk = (String(s).match(/[一-鿿]/g) || []).length;
+        if (/示例|占位|可空|这一行|写在这|HERE/.test(s)) return true;
+        return cjk >= 4;
+      };
+      /* 我的卡的默认值本身就是演示文案（"来自 1,204 份问卷"这种），
+         所以判据要和原版一样：值等于默认值就是没改过的示例。
+         原版用原版特效的默认值，我用我的卡的默认值——默认值来源不同，
+         但"等于默认值 = 用户没改 = 示例文案"这个语义是一致的。 */
+      for (const [k, v] of Object.entries(c.params || {})) {
+        const d = defs[k];
+        if (typeof v === 'string' && v !== '' && v === d && isDemoCopy(v)) {
+          out.push({ id, level: 'error', text: '「' + (def.name || c.kind) + '」的 ' + k + ' 还留着示例文案「' + String(v).slice(0, 18) + '」，不用就清成空字符串' });
+          break;
+        }
+      }
+      /* 精确小数百分比：口播里取整更顺（"16.2%" → "不到 17%"）。判据同原版。 */
+      for (const [k, v] of Object.entries(c.params || {})) {
+        if (typeof v === 'string' && /\d+\.\d+\s*%/.test(v)) {
+          out.push({ id, level: 'warn', text: '「' + (def.name || c.kind) + '」的 ' + k + ' 含精确小数「' + ((v.match(/\d+\.\d+\s*%/) || [''])[0]) + '」，口播里取整更顺' });
+          break;
+        }
+      }
+      /* 要吃口播视频的卡没给素材。
+         照原版：这类卡在预览里能看到人（走真实的视频窗），
+         但出片时只在填了 camSrc 才把人烤进透明层，不填就是个空框。
+         预览和成片不一致又不提示，是最容易白导一次的坑。
+         原版只有 focus-card 吃 camSrc。 */
+      if (c.kind === 'focus-card' && !(c.params || {}).camSrc) {
+        out.push({ id, level: 'warn', text: '「' + (def.name || c.kind) + '」没填「口播视频」——预览里看得到人，出片会是个空框' });
+      }
       if (c.start < 0) out.push({ id, level: 'error', text: '「' + (def.name || c.kind) + '」开始时间为负' });
     });
-    const sorted = p.overlays.toSorted((a, b) => a.start - b.start);
-    for (let i = 1; i < sorted.length; i++) {
-      const a = sorted[i - 1], b = sorted[i];
-      if (b.start < a.end - 0.2 && (CARDS[a.kind] || {}).group === (CARDS[b.kind] || {}).group) {
-        out.push({ id: 'overlap:' + a.id + ':' + b.id, level: 'warn', text: '两张「' + ((CARDS[a.kind] || {}).group || '') + '」卡在时间上叠在一起' });
+    /* 字幕卡提醒：原片可能已经烧了字幕，动效层再加就重复了。判据同原版。 */
+    const cap = p.overlays.find(c => c.kind === 'caption-track');
+    if (cap) out.push({ id: 'caption-track:' + cap.id, level: 'warn', text: '工程里有字幕卡「' + cap.id + '」——先确认原片没有烧录字幕，有就删掉这张' });
+    /* 同屏叠卡。判据照原版 overlay/lint.ts：
+       - 时间重叠超过 0.5 秒
+       - 两张卡落位相同（position 或 side 相等），且都不是空
+       - offsetX 和 offsetY 的差都小于 90px（= 几乎没错开）
+       三样都满足才是真压在一起。
+       我原来按 group 判断，会把"同组但分了左右"的卡也报出来，是误报。 */
+    const MIN_OFFSET_GAP = 90;
+    for (let i = 0; i < p.overlays.length; i++) {
+      for (let j = i + 1; j < p.overlays.length; j++) {
+        const a = p.overlays[i], b = p.overlays[j];
+        const overlap = Math.min(a.end, b.end) - Math.max(a.start, b.start);
+        if (overlap <= 0.5) continue;
+        const posA = String((a.params || {}).position ?? (a.params || {}).side ?? '');
+        const posB = String((b.params || {}).position ?? (b.params || {}).side ?? '');
+        // 没有落位参数的卡是全屏/常驻层，不参与叠卡检查
+        if (!posA || !posB || posA !== posB) continue;
+        const gapY = Math.abs(Number((a.params || {}).offsetY ?? 0) - Number((b.params || {}).offsetY ?? 0));
+        const gapX = Math.abs(Number((a.params || {}).offsetX ?? 0) - Number((b.params || {}).offsetX ?? 0));
+        if (gapY < MIN_OFFSET_GAP && gapX < MIN_OFFSET_GAP) {
+          // cardId 记"后出现的那张"，和原版一致
+          const later = a.start <= b.start ? b : a;
+          out.push({ id: 'overlap:' + later.id, level: 'warn', text: '「' + a.id + '」和「' + b.id + '」同屏同落位（' + posA + '），偏移几乎没差开，会叠在一起' });
+        }
       }
     }
-    const marks = [0]; p.overlays.forEach(c => marks.push(c.start, c.end));
-    let gap = 0, gapAt = 0;
-    const points = [0, ...p.overlays.flatMap(c => [c.start, c.end]), dur].sort((a, b) => a - b);
-    for (let i = 1; i < points.length; i++) if (points[i] - points[i - 1] > gap && !p.overlays.some(c => points[i - 1] >= c.start - .01 && points[i] <= c.end + .01)) { gap = points[i] - points[i - 1]; gapAt = points[i - 1]; }
-    if (gap > 6) out.push({ id: 'gap:' + Math.round(gapAt), level: 'warn', text: '第 ' + fmt(gapAt) + ' 起有 ' + gap.toFixed(1) + ' 秒没有动效，画面可能空着' });
+    /* 卡内逐条动作的时刻。判据照原版 overlay/lint.ts 的 actionTimes：
+       - times 参数里的每个数字都算一个动作点（相对卡起点）
+       - 四张"一卡多行"的卡各有自己的节奏参数：
+         terminal-3d 用 __span（按卡时长平分每一行）
+         checklist / entity-chips / focus-card 用 stepMs（每条间隔毫秒）
+       - at 是起始偏移
+       算错这一条，"长时间没动作"就会误报——一张多行卡明明在逐条点亮。 */
+    const SEQ_SPECS = {
+      'terminal-3d': [{ step: '__span', list: 'lines', sep: '|' }],
+      'checklist': [{ step: 'stepMs', list: 'items', sep: '|' }],
+      'entity-chips': [{ step: 'stepMs', list: 'chips' }],
+      'focus-card': [{ step: 'stepMs', list: 'items', sep: '|' }],
+    };
+    const actionTimes = c => {
+      const res = [];
+      const pr = c.params || {};
+      if (typeof pr.times === 'string') {
+        pr.times.split(/[|,\s]+/).map(x => Number(x)).filter(n => Number.isFinite(n) && n >= 0)
+          .forEach(n => res.push(c.start + n));
+      }
+      for (const spec of SEQ_SPECS[c.kind] || []) {
+        const n = typeof pr[spec.list] === 'string'
+          ? pr[spec.list].split(spec.sep || '\n').map(x => x.trim()).filter(Boolean).length : 0;
+        if (n < 1) continue;
+        const at = spec.at ? Number(pr[spec.at]) || 0 : 0;
+        const stepSec = spec.step === '__span'
+          ? (c.end - c.start) / Math.max(n, 1)
+          : (Number(pr[spec.step]) || 0) / 1000;
+        if (!Number.isFinite(stepSec) || stepSec <= 0) { res.push(c.start + at); continue; }
+        for (let i = 0; i < n; i++) res.push(c.start + at + i * stepSec);
+      }
+      return res.filter(v => v >= c.start - 0.01 && v <= c.end + 0.01);
+    };
+    if (p.overlays.length) {
+      /* 原版的时间点集合：每张卡的 start + 卡内动作时刻，
+         最后只追加"全局最大的结束时刻"。
+         注意不是每张卡的 end 都要放进去 —— 一张卡结束、下一张还没开始，
+         中间那段不算空档（画面里那张卡还在，只是没有新动作）。
+         只在"卡之间完全没东西"的时候才报。 */
+      const times = p.overlays.flatMap(c => [c.start, ...actionTimes(c)]).sort((a, b) => a - b);
+      times.push(Math.max(...p.overlays.map(c => c.end)));
+      for (let i = 1; i < times.length; i++) {
+        const gap = times[i] - times[i - 1];
+        if (gap > 10) {
+          /* 保留两位。只留一位会把 21.48 记成 21.5，和原版对不上，
+             差分时就变成一堆假差异。 */
+          out.push({ id: 'gap:' + times[i - 1].toFixed(2), level: 'warn', text: '第 ' + fmt(times[i - 1]) + ' 起有 ' + gap.toFixed(1) + ' 秒没有动效，画面可能空着' });
+        }
+      }
+    }
     return out.filter(x => !S.lintIgnored[x.id]);
   }
 
   /* ══════════ 6. SRT 语义编排（本地规则引擎，真生成工程）══════════ */
+  /* SRT 字幕解析。
+     结构照原版 overlay/srt.ts：
+     - 先按空行切块，块里找第一行含 "-->" 的当时间戳行
+     - 正文 = 时间戳行之后的所有非空行，用空格连起来
+     - 时间戳用 toSec 的宽松规则：小时不限位数，毫秒按原样除以 1000
+       （原版是 Number(毫秒)/1000，不补零——补零会把 1 位毫秒放大 10 倍）
+     - 坏块直接跳过，不报错
+
+     与原版唯一的差别：正文里的 HTML 标签和 ASS 样式覆盖会被去掉。
+     原因是画布显示不了 <i>、{\an8} 这种标记，留着用户看到一堆乱码。
+     这个差别只影响文本内容，不影响时间轴。 */
   function parseSrt(text) {
-    const blocks = text.replace(/\r/g, '').trim().split(/\n\s*\n/);
-    return blocks.map(b => {
-      const lines = b.split('\n');
-      const m = /(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})/.exec(lines.find(l => l.includes('-->')) || '');
-      if (!m) return null;
-      const t = n => Number(n), millis = n => Number(n.padEnd(3, '0')) / 1000;
-      // 字幕文件里常带 <i> <b> <font> 和 {\an8} 这类样式标记，画布显示不了，
-      // 留着会让用户看到一堆标签。解析时去掉。
-      const clean = s => s
-        .replace(/<\/?[a-zA-Z][^>]*>/g, '')      // HTML 标签
-        .replace(/\{\\[^}]*\}/g, '')             // ASS/SSA 样式覆盖
-        .replace(/\s+/g, ' ')
-        .trim();
-      return { start: t(m[1]) * 3600 + t(m[2]) * 60 + t(m[3]) + millis(m[4]), end: t(m[5]) * 3600 + t(m[6]) * 60 + t(m[7]) + millis(m[8]), text: clean(lines.filter(l => !/^\d+$/.test(l.trim()) && !l.includes('-->')).join(' ')) };
-    }).filter(Boolean);
+    const toSec = t => {
+      const m = String(t).trim().match(/^(\d+):(\d+):(\d+)[,.](\d+)$/);
+      if (!m) return NaN;
+      return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
+    };
+    // 去掉 HTML 标签和 ASS/SSA 样式覆盖；空白只收尾不折叠（全角空格要保住）
+    const clean = s => String(s).replace(/<\/?[a-zA-Z][^>]*>/g, '').replace(/\{\\[^}]*\}/g, '').trim();
+    const out = [];
+    const blocks = String(text).replace(/\r/g, '').split(/\n\s*\n/);
+    for (const block of blocks) {
+      const rows = block.split('\n').filter(r => r.trim());
+      const ti = rows.findIndex(r => r.includes('-->'));
+      if (ti === -1) continue;
+      const parts = rows[ti].split('-->');
+      const start = toSec(parts[0]);
+      const end = toSec(parts[1]);
+      // 正文从时间戳行之后取。原版也是这样——正文里出现 "-->" 不该把整条丢掉。
+      const body = clean(rows.slice(ti + 1).join(' '));
+      if (!Number.isFinite(start) || !Number.isFinite(end) || !body) continue;
+      out.push({ start, end, text: body });
+    }
+    /* 按开始时间排序。字幕文件的顺序不一定可信——有的工具导出时会乱、
+       有的是人工拼过的。不排序的话时间轴上会出现乱跳的卡，用户还以为是自己弄错了。
+       原版 parseSrt 也做了这一步。 */
+    return out.sort((a, b) => a.start - b.start);
   }
   /* 按句子内容挑动效卡。纯本地规则，不联网、不花钱、立刻能用。
      原则：只挑卡型，不改原文、不改时间——文字永远是用户的原话。
@@ -472,6 +661,53 @@
     } catch (error) { S.exportMsg = '导出失败：' + error.message; toast(S.exportMsg, true); }
     finally { S.exportBusy = false; paintExport(); }
   }
+  /* 透明 MOV（ProRes 4444）：帧还是在网页里逐帧画，
+     画完打包成不压缩 ZIP 交给本机服务编码成带透明通道的 MOV。
+     用同一批像素，所以 PNG 和 MOV 的画面必然一致。 */
+  async function exportProRes() {
+    if (S.exportBusy) return;
+    const cfg = localConfig();
+    if (!cfg || !cfg.native) { openLocalDialog(); return; }
+    const snapshot = deep(S.project), total = Math.round(duration(snapshot) * FPS);
+    if (total > 1200) {
+      S.exportMsg = '透明 MOV 也走浏览器逐帧渲染，最多 20 秒；更长的片子请先用「完整成片」或分段导。';
+      paintExport(); toast(S.exportMsg, true); return;
+    }
+    S.exportBusy = true; S.exportMsg = '正在逐帧渲染 0 / ' + total; paintExport();
+    try {
+      const c = document.createElement('canvas'); c.width = W; c.height = H;
+      const ctx = c.getContext('2d');
+      const files = [];
+      for (let i = 0; i < total; i++) {
+        drawFrame(ctx, i / FPS, snapshot, { transparent: true });
+        const blob = await new Promise(res => c.toBlob(res, 'image/png'));
+        if (!blob) throw new Error('浏览器未能生成图片');
+        files.push({ name: 'frame_' + String(i + 1).padStart(6, '0') + '.png', data: new Uint8Array(await blob.arrayBuffer()) });
+        if (i % 10 === 0 || i === total - 1) {
+          S.exportMsg = '正在逐帧渲染 ' + (i + 1) + ' / ' + total;
+          paintExport(); await new Promise(r => setTimeout(r, 0));
+        }
+      }
+      S.exportMsg = '正在交给本机编码成 ProRes 4444（' + total + ' 帧，要比渲染久一些）';
+      paintExport();
+      const body = zipStore(files);
+      const res = await fetch(cfg.native.replace(/\/$/, '') + '/api/prores?fps=' + FPS, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body,
+      }).catch(e => { throw new Error(friendlyNetError(e, cfg.native)); });
+      const info = await res.json();
+      if (!info.ok) throw new Error(info.error || '编码失败');
+      S.exportMsg = '透明 MOV 已生成（' + info.frames + ' 帧 · ' + (info.bytes / 1048576).toFixed(1) + ' MB），点下面下载';
+      S.exportUrl = cfg.native.replace(/\/$/, '') + info.url;
+      paintExport();
+      toast('透明 MOV 已生成');
+    } catch (e) {
+      S.exportMsg = '透明 MOV 没成功：' + (e.message || e);
+      toast(S.exportMsg, true);
+    } finally { S.exportBusy = false; paintExport(); }
+  }
+
   async function exportWebM() {
     if (S.exportBusy || !window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) return toast('这个浏览器不支持画布录制，请用 Chrome 或 Edge', true);
     const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d');
@@ -567,8 +803,13 @@
     return '' +
       '<div class="ms-editor ' + (S.inspectorOpen ? '' : 'is-inspector-hidden') + '" id="editor">' +
       '  <div class="ms-center">' +
-      '    <div class="ms-preview-heading"><strong>画布预览</strong><div><span class="ms-format-badge">1920 × 1080 · 60fps · 透明动效层</span></div></div>' +
-      '    <div class="ms-preview-area"><div class="ms-stage-viewport" id="stageViewport"><canvas id="stage" width="1920" height="1080"></canvas></div></div>' +
+      '    <div class="ms-preview-heading"><strong>画布预览</strong><div><button class="ms-guide-toggle' + (S.showPerson ? ' is-on' : '') + '" data-act="togglePerson" title="没导入口播视频时画个人形，提醒别把卡放到脸上；只在预览显示，不进成片">人物占位</button><button class="ms-guide-toggle' + (S.showGuides ? ' is-on' : '') + '" data-act="toggleGuides" title="只在预览显示，不进成片">安全区参考线</button><span class="ms-format-badge">1920 × 1080 · 60fps · 透明动效层</span></div></div>' +
+      '    <div class="ms-preview-area"><div class="ms-stage-viewport" id="stageViewport"><canvas id="stage" width="1920" height="1080"></canvas>' +
+      // 人物占位：没导入口播视频时，画个人形提醒别把卡放到脸上。纯预览，不进成片
+      (S.showPerson ? '<div class="luma-person"><div class="luma-person-body"><span class="luma-person-tag">人物安全区</span></div></div>' : '') +
+      // 安全区参考线：只在预览画，不进成片，也不动工程数据
+      (S.showGuides ? '<div class="luma-guide luma-guide-safe"></div><div class="luma-guide luma-guide-slot luma-guide-slot-left"></div><div class="luma-guide luma-guide-slot luma-guide-slot-right"></div>' : '') +
+      '</div></div>' +
       '    <div class="ms-player">' +
       '      <button class="ms-play" data-act="play" aria-label="播放或暂停">' + (S.playing ? '<span class="ms-pause-icon"></span>' : '<span class="ms-play-icon"></span>') + '</button>' +
       '      <span class="ms-time" id="timeLabel">' + fmt(S.time) + ' <i>/ ' + fmt(dur) + '</i></span>' +
@@ -578,12 +819,13 @@
       '    </div>' +
       '    <div class="ms-timeline">' +
       '      <div class="ms-timeline-heading"><strong>时间轴 <span>' + scenes.length + ' 个场景 · ' + p.overlays.length + ' 张动效卡 · 共 ' + fmt(dur) + '</span></strong>' +
-      '        <div><button data-act="addScene">＋ 加场景</button><button data-act="tabTemplates">＋ 加动效卡</button><button data-act="lint">' + (issues.length ? '体检 ' + issues.length + ' 条' : '体检通过') + '</button></div></div>' +
-      '      <div class="ms-scrubber"><span>场景</span><div class="ms-track-clips" id="sceneTrack">' +
+      '        <div><button data-act="addScene">＋ 加场景</button><button data-act="tabTemplates">＋ 加动效卡</button><button data-act="lint">' + (issues.length ? '体检 ' + issues.length + ' 条' : '体检通过') + '</button>' +
+      '<span class="ms-tl-zoom"><button data-act="tlZoomOut" title="缩小时间轴">−</button><button data-act="tlZoomReset" title="回到 1 倍">' + (Number(S.tlZoom || 1) === 1 ? '1×' : Number(S.tlZoom) + '×') + '</button><button data-act="tlZoomIn" title="放大时间轴">＋</button></span></div></div>' +
+      '      <div class="ms-scrubber"><span>场景</span><div class="ms-track-clips" id="sceneTrack" style="min-width:' + (Number(S.tlZoom || 1) * 100) + '%">' +
       (scenes.length ? scenes.map(s => '<button class="ms-clip ' + (S.sel && S.sel.id === s.id ? 'is-selected' : '') + '" data-sel="scene:' + s.id + '" title="' + esc(s.name) + '"><span>' + esc(s.name) + '</span><small>' + s.duration.toFixed(1) + 's</small></button>').join('') : '<span class="ms-empty-track">还没有场景，点「加场景」</span>') +
       '      </div></div>' +
       '      <div class="ms-track"><span class="ms-track-label">动效层</span>' +
-      '        <div class="ms-overlay-track" id="overlayTrack">' +
+      '        <div class="ms-overlay-track" id="overlayTrack" style="min-width:' + (Number(S.tlZoom || 1) * 100) + '%">' +
       (p.overlays.length ? p.overlays.map(c => {
         const l = (c.start / dur * 100).toFixed(2), w = Math.max(1.2, ((c.end - c.start) / dur * 100)).toFixed(2);
         return '<button class="ms-overlay-clip ' + (S.sel && S.sel.id === c.id ? 'is-selected' : '') + '" style="left:' + l + '%;width:' + w + '%" data-sel="overlay:' + c.id + '" title="' + esc((CARDS[c.kind] || {}).name || c.kind) + '">' + esc((CARDS[c.kind] || {}).name || c.kind) + '</button>';
@@ -825,7 +1067,7 @@
       ['写好口播稿', '先有内容，再谈动效。用剪映或 Whisper 导出一份 SRT 字幕。'],
       ['导入字幕', '点顶栏「导入」选 SRT。会按句子内容自动挑动效卡（数字、步骤、对比、术语、金句各有对应样式），原文和时间保持不变。挑完可以逐张改。'],
       ['在画布上细调', '点时间轴上的卡片，右边改字、颜色、大小和出现时间，改哪变哪。'],
-      ['体检一遍', '编排体检会指出占位文案、快闪、叠卡和空白段，不同意就点忽略。'],
+      ['体检一遍', '编排体检会指出占位文案、快闪、叠卡、空白段、超出片长、时间倒着写和开始为负，不同意就点忽略。'],
       ['导出成片', '三条路：只要场景（完整成片）；场景加动效卡一起出（一个文件，不用自己对轨）；或者只出透明动效层 PNG 序列，自己叠到别的片子上。'],
     ];
     return '<div class="ms-flow-page luma-flow"><h1>使用流程</h1><p>一条字幕稿到一层动效，五步走完。所有计算都在这台电脑上跑，不花 token、不上传素材。</p>' +
@@ -835,16 +1077,147 @@
       '<small>工程 JSON 可以随时导出、手改、再导入；换配色换字体都是改一个字段的事。</small></div>';
   }
 
+  /* 这张卡支不支持强调色 —— 看渲染器的控件声明，不能只看 params 里有没有这个字段。
+     新建的卡往往只带了用户填的那几项，params.accent 还不存在，
+     按字段判断就会一张都改不到（踩过这个坑）。 */
+  function cardSupportsAccent(kind) {
+    const def = CARDS[kind] || {};
+    return (def.controls || []).some(c => c.key === 'accent');
+  }
+  /* 把所有支持强调色的卡统一改成这个色。返回改了几张。 */
+  function applyAccentToAll(hex) {
+    const cards = (S.project.overlays || []).filter(c => c && cardSupportsAccent(c.kind));
+    cards.forEach(c => { c.params = c.params || {}; c.params.accent = hex; });
+    return cards.length;
+  }
+
+  /* 全局强调色：把每张带 accent 的卡的强调色统一改掉（和原版 onUnifyAccent 一致）。
+     是"批量改写参数"，不是盖一层——改完各卡参数栏显示的就是新值，之后还能单张调回。
+     走 commit，所以自动进撤销历史、自动存盘、自动重绘。 */
+  function unifyAccent(hex) {
+    if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return;
+    if (!(S.project.overlays || []).some(c => c && cardSupportsAccent(c.kind))) {
+      toast('这个工程里没有带强调色的动效卡', true); return;
+    }
+    let n = 0;
+    commit(() => { n = applyAccentToAll(hex); });
+    toast('已把 ' + n + ' 张卡的强调色统一成 ' + hex.toUpperCase() + '（想改回单张，去参数栏调）');
+  }
+
+  /* 全局文字色：存到工程上（和原版 doc.inkColor 一致），渲染时经 env.ink 生效。
+     空值 = 恢复跟主题走。次要小字由 H.color 自动同色降透明度。 */
+  function setInkColor(hex) {
+    const v = String(hex || '').trim();
+    if (v && !/^#[0-9a-fA-F]{6}$/.test(v)) return;
+    commit(() => {
+      if (v) S.project.inkColor = v;
+      else delete S.project.inkColor;
+    });
+    toast(v ? '卡片文字色统一成 ' + v.toUpperCase() + '（预览和出片一致）' : '文字色已回到主题默认');
+  }
+
+  /* 动画速度：所有卡的动画快慢倍率（1 = 原速）。只压缩卡片内的流逝时间，
+     不动卡片出现/消失的时刻——时间轴上哪张卡什么时候进出一律不变。 */
+  function setAnimSpeed(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0.25 || n > 3) return;
+    commit(() => {
+      if (n === 1) delete S.project.animSpeed;
+      else S.project.animSpeed = n;
+    });
+    toast(n === 1 ? '动画速度已回到原速' : '动画速度改成 ' + n.toFixed(2) + '×（预览和出片一致）');
+  }
+
+  /* 特效整体大小：所有卡围绕画面中心一起放大缩小（0.5~1.6，和原版同范围）。
+     只影响卡片层，背景和场景不动。 */
+  function setFxScale(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0.5 || n > 1.6) return;
+    commit(() => {
+      if (Math.abs(n - 1) < 0.001) delete S.project.fxScale;
+      else S.project.fxScale = n;
+    });
+    toast(Math.abs(n - 1) < 0.001 ? '特效大小已回到 100%' : '特效整体大小改成 ' + Math.round(n * 100) + '%（预览和出片一致）');
+  }
+
+  /* 全局字体：所有卡的正文用这个字族（等宽的数字和代码不受影响，否则对不齐）。
+     名字必须和已经注册的字体族一致，否则浏览器会静默回落到默认字体。
+
+     关键：canvas 画字不会自己触发字体下载。字体没加载完就去画，浏览器会静默回落，
+     看起来"字体换了但没变化"。所以这里先 await 加载，加载完再重绘。 */
+  const FONT_CHOICES = [
+    ['', '默认（Geist + 思源）'],
+    ['Geist', 'Geist 几何无衬线'],
+    ['PuHuiTi', '思源黑体（中文更厚）'],
+    ['Anton', 'Anton 超粗标题'],
+  ];
+  async function loadProjectFont(name) {
+    if (!name || !document.fonts || typeof document.fonts.load !== 'function') return;
+    try {
+      await document.fonts.load('600 40px "' + name + '"', '叠光测试 LumaStack 0123');
+      await document.fonts.load('400 40px "' + name + '"', '叠光测试 LumaStack 0123');
+    } catch { /* 加载失败就让浏览器回落，不拦用户 */ }
+  }
+  async function setProjectFont(name) {
+    const v = String(name || '').trim();
+    const known = FONT_CHOICES.some(([k]) => k === v);
+    if (!known) return;
+    if (v) { toast('正在准备字体…'); await loadProjectFont(v); }
+    commit(() => {
+      if (v) S.project.font = v;
+      else delete S.project.font;
+    });
+    toast(v ? '卡片正文换成「' + (FONT_CHOICES.find(([k]) => k === v) || [])[1] + '」（预览和出片一致）' : '字体已回到默认');
+  }
+
   function pageSettings() {
     const src = D.source || {};
     return '<div class="luma-page"><div class="luma-page-head"><div><h1>设置</h1><p>外观、数据与版本信息。</p></div></div>' +
       '<section class="luma-sec"><h2>外观</h2><div class="luma-filter">' +
       [['light', '亮色'], ['dark', '暗色'], ['system', '跟随系统']].map(([k, l]) => '<button data-theme-set="' + k + '" class="' + (S.theme === k ? 'is-active' : '') + '">' + l + '</button>').join('') + '</div>' +
       '<p class="luma-hint">当前生效：' + (isDark() ? '暗色' : '亮色') + '。工作台的侧栏、画布、参数栏会一起切换。</p></section>' +
+      '<section class="luma-sec"><h2>全局强调色</h2><div class="luma-swatches">' +
+      [['#339cff', '数据蓝'], ['#e88686', '否定红'], ['#f0a24f', '转变橙'], ['#34c759', '达成绿'], ['#a78bfa', '引用紫']].map(([hex, l]) =>
+        '<button class="luma-swatch" data-act="unifyAccent" data-hex="' + hex + '" title="把所有卡的强调色统一成「' + l + '」" style="background:' + hex + '"><span>' + l + '</span></button>').join('') +
+      '<label class="luma-swatch luma-swatch-custom" title="自定义颜色"><input type="color" id="customAccent" value="#339cff"><span>自定义</span></label></div>' +
+      '<p class="luma-hint">点一个色，把工程里所有动效卡的强调色统一改成它。这是批量改参数，改完还能进参数栏单张调回，也能 Ctrl+Z 撤销。</p></section>' +
+      '<section class="luma-sec"><h2>全局文字色</h2><div class="luma-swatches">' +
+      [['#eef2f8', '白'], ['#141a24', '墨黑'], ['#f5e6c8', '暖米'], ['#cfe6ff', '冷蓝'], ['#ffd9c9', '浅橘']].map(([hex, l]) =>
+        '<button class="luma-swatch" data-act="setInk" data-hex="' + hex + '" title="把卡片文字统一成「' + l + '」" style="background:' + hex + '"><span>' + l + '</span></button>').join('') +
+      '<label class="luma-swatch luma-swatch-custom" title="自定义文字色"><input type="color" id="customInk" value="' + esc(S.project.inkColor || '#eef2f8') + '"><span>自定义</span></label>' +
+      (S.project.inkColor ? '<button class="luma-swatch luma-swatch-clear" data-act="setInk" data-hex="" title="回到主题默认字色"><span>恢复默认</span></button>' : '') +
+      '</div>' +
+      '<p class="luma-hint">现在：' + (S.project.inkColor ? '统一成 ' + esc(S.project.inkColor.toUpperCase()) : '跟主题走（暗底白字）') +
+      '。改的是所有卡片的正文色，次要小字会跟着同色变淡；预览和出片一致，也能 Ctrl+Z 撤销。</p></section>' +
+      '<section class="luma-sec"><h2>动画速度</h2><div class="luma-filter">' +
+      [['0.5', '0.5× 慢一半'], ['0.75', '0.75×'], ['1', '1× 原速'], ['1.25', '1.25×'], ['1.5', '1.5× 快一半'], ['2', '2× 快一倍']].map(([v, l]) => {
+        const cur = Number(S.project.animSpeed || 1);
+        return '<button data-act="setAnimSpeed" data-speed="' + v + '" class="' + (Math.abs(cur - Number(v)) < 0.001 ? 'is-active' : '') + '">' + l + '</button>';
+      }).join('') + '</div>' +
+      '<p class="luma-hint">现在：' + (Number(S.project.animSpeed || 1) === 1 ? '原速' : Number(S.project.animSpeed).toFixed(2) + '×') +
+      '。只改卡片内部的动画快慢，卡片什么时候进出一律不变，时间轴不用跟着重排。预览和出片一致。</p></section>' +
+      '<section class="luma-sec"><h2>特效整体大小</h2>' +
+      '<div class="luma-scale-row"><input type="range" id="fxScaleRange" min="0.5" max="1.6" step="0.05" value="' + String(Number(S.project.fxScale || 1)) + '">' +
+      '<strong>' + Math.round(Number(S.project.fxScale || 1) * 100) + '%</strong></div>' +
+      '<div class="luma-filter">' +
+      [['0.7', '70%'], ['0.85', '85%'], ['1', '100% 原样'], ['1.2', '120%'], ['1.4', '140%']].map(([v, l]) => {
+        const cur = Number(S.project.fxScale || 1);
+        return '<button data-act="setFxScale" data-scale="' + v + '" class="' + (Math.abs(cur - Number(v)) < 0.001 ? 'is-active' : '') + '">' + l + '</button>';
+      }).join('') + '</div>' +
+      '<p class="luma-hint">所有卡围绕画面中心一起放大或缩小，背景和科技场景不受影响。范围 50%~160%。'
+        + (Number(S.project.fxScale || 1) !== 1 ? '现在 ' + Math.round(Number(S.project.fxScale) * 100) + '%，' : '')
+        + '预览和出片一致，也能 Ctrl+Z 撤销。</p></section>' +
+      '<section class="luma-sec"><h2>全局字体</h2><div class="luma-filter">' +
+      FONT_CHOICES.map(([v, l]) => {
+        const cur = String(S.project.font || '');
+        return '<button data-act="setFont" data-font="' + v + '" class="' + (cur === v ? 'is-active' : '') + '">' + l + '</button>';
+      }).join('') + '</div>' +
+      '<p class="luma-hint">现在：' + esc((FONT_CHOICES.find(([k]) => k === String(S.project.font || '')) || ['', '默认'])[1]) +
+      '。改的是卡片正文用的字，数字和代码仍用等宽字体（不然数字对不齐）。中文缺字会自动回落到思源黑体，不会变方块。预览和出片一致。</p></section>' +
       '<section class="luma-sec"><h2>工程规格</h2><div class="luma-spec">' +
       [['画布', '1920 × 1080'], ['帧率', '60 fps'], ['动效卡', Object.keys(CARDS).length + ' 张'], ['科技场景', (D.nativeGroups || []).length + ' 组'], ['官方示例', (D.showcase || []).length + ' 个'], ['默认音效', SFX_FILES.length + ' 个'], ['存档', '本机浏览器']].map(([k, v]) => '<div><span>' + k + '</span><strong>' + v + '</strong></div>').join('') + '</div></section>' +
       '<section class="luma-sec"><h2>功能都在</h2><div class="luma-spec">' +
-      [['逐帧预览', '真绘制'], ['撤销重做', '可回溯 60 步'], ['自动保存', '本机'], ['SRT 编排', '规则引擎'], ['编排体检', '6 类规则'], ['工程 JSON', '导入导出'], ['透明帧序列', 'ZIP 打包'], ['预览视频', 'WebM'], ['素材绑定', '图片视频音频'], ['音效', '自动配对'], ['亮暗主题', '三档'], ['键盘操作', '空格 / Ctrl+Z / Delete']].map(([k, v]) => '<div><span>' + k + '</span><strong>' + v + '</strong></div>').join('') + '</div></section>' +
+      [['逐帧预览', '真绘制'], ['撤销重做', '可回溯 60 步'], ['自动保存', '本机'], ['SRT 编排', '规则引擎'], ['编排体检', '7 类规则'], ['工程 JSON', '导入导出'], ['透明帧序列', 'ZIP 打包'], ['预览视频', 'WebM'], ['素材绑定', '图片视频音频'], ['音效', '自动配对'], ['亮暗主题', '三档'], ['键盘操作', '空格 / Ctrl+Z / Delete']].map(([k, v]) => '<div><span>' + k + '</span><strong>' + v + '</strong></div>').join('') + '</div></section>' +
       '<section class="luma-sec"><h2>版本与来源</h2><div class="luma-spec luma-spec-col">' +
       Object.entries(src).map(([k, v]) => '<div><span>' + esc(k) + '</span><strong>' + esc(v) + '</strong></div>').join('') + '</div>' +
       '<p class="luma-hint">REA 静态分析证据：' + esc(src.reaEvidence || '') + ' · 39 个文件 / 22 个 JS / 74614 个语法节点 · 动效卡用 Canvas 绘制；27 组原生场景由 .motion 模板包经 Chromium 逐帧截图 + ffmpeg 编码出片，不需要桌面软件。</p></section>' +
@@ -911,6 +1284,7 @@
       '</div></div>' +
       '<p class="luma-hint" style="margin:0 0 8px">27 组场景里有 15 组内嵌媒体位（A 要 62 张图、B 要 16 个、C 要 63 个），本来要你提供图片或视频。打开上面这项会先用仓库自带的品牌帧序列把画面填满，能先看到完整效果；想用自己的图就在素材页绑定。用了演示素材，出片结果里会写明。</p>' +
       '<button data-export="frames"><strong>透明动效层 PNG 序列</strong><span>网页内逐帧渲染，最长 20 秒，打包成 ZIP</span></button>' +
+      '<button data-export="prores"><strong>透明 MOV（ProRes 4444）· 剪映可直接叠</strong><span>同一批帧交给本机编码成带透明通道的 MOV · 需本机出片服务</span></button>' +
       '<button data-export="frame"><strong>当前帧 PNG</strong><span>把此刻画布存成 1920×1080 图片</span></button>' +
       '<button data-export="webm"><strong>预览视频 WebM</strong><span>无声预览，最长 60 秒</span></button>' +
       '<button data-export="json"><strong>工程 JSON</strong><span>原版工程写回原格式，网页工程存网页格式</span></button>' +
@@ -1090,6 +1464,11 @@
         id: c.id, kind: c.kind, start: Number(c.start) || 0, end: Number(c.end) || 0, params: c.params || {},
       })),
       useDemoMedia: S.useDemoMedia === true, renderQuality: S.renderQuality || 80, userMedia,
+      /* 全局样式也要一起交出去，不然服务端不知道用哪个字色、哪个倍速、什么字体 */
+      inkColor: project.inkColor || undefined,
+      animSpeed: project.animSpeed || undefined,
+      fxScale: project.fxScale || undefined,
+      font: project.font || undefined,
     };
   }
   // 浏览器遇到「连不上」只会抛英文 Failed to fetch，用户看不懂也不知道该做什么。
@@ -1219,7 +1598,8 @@
       const ctx = cv.getContext('2d'); ctx.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
       ctx.clearRect(0, 0, W, H);
       const dark = appTheme() === 'dark'; ctx.fillStyle = dark ? '#0d1118' : '#eef1f6'; ctx.fillRect(0, 0, W, H);
-      const env = { W, H, theme: dark ? 'dark' : 'light', accent: ACCENT, orange: ORANGE, helper: HELPER };
+      if (HELPER && HELPER.setFont) HELPER.setFont(S.project && S.project.font);
+      const env = { W, H, theme: dark ? 'dark' : 'light', accent: ACCENT, orange: ORANGE, helper: HELPER, ink: (S.project && S.project.inkColor) || undefined };
       try { def.draw(ctx, (def.duration || 5) * 0.42, deep(def.defaults || {}), env); } catch (e) { /* 单张卡出错不影响列表 */ }
     });
   }
@@ -1242,8 +1622,9 @@
     const def = SHOWCASE[id];
     const p = Object.assign(deep((def || {}).defaults || {}), meta.defaults || {}, S.showcaseParams[id] || {});
     stageBg(ctx, S.showcaseTime, 'dark');
+    if (HELPER && HELPER.setFont) HELPER.setFont(S.project && S.project.font);
     if (def) {
-      const env = { W, H, theme: 'dark', accent: ACCENT, orange: ORANGE, helper: HELPER };
+      const env = { W, H, theme: 'dark', accent: ACCENT, orange: ORANGE, helper: HELPER, ink: (S.project && S.project.inkColor) || undefined, font: (S.project && S.project.font) || undefined };
       try { def.draw(ctx, clamp(S.showcaseTime, 0, def.duration || 6), p, env); } catch (e) { drawErr(ctx, e); }
     }
   }
@@ -1497,6 +1878,30 @@
       case 'clearAssets': commit(() => { S.project.assets = []; }); toast('我的上传已清空'); break;
       case 'moreAssets': S.assetLimit += ASSET_PAGE_SIZE; render(); break;
       case 'toggleAudio': S.audioOn = !S.audioOn; render(); toast(S.audioOn ? '播放音效已开' : '播放音效已关'); break;
+      case 'toggleGuides': S.showGuides = !S.showGuides; localStorage.setItem('lumaGuides', S.showGuides ? '1' : '0'); render(); toast(S.showGuides ? '安全区参考线已开（只在预览显示，不进成片）' : '安全区参考线已关'); break;
+      case 'togglePerson': S.showPerson = !S.showPerson; localStorage.setItem('lumaPerson', S.showPerson ? '1' : '0'); render(); toast(S.showPerson ? '人物占位已开（只在预览显示，提醒别把卡放到脸上）' : '人物占位已关'); break;
+      case 'unifyAccent': unifyAccent(el.dataset.hex); break;
+      case 'setInk': setInkColor(el.dataset.hex); break;
+      case 'setAnimSpeed': setAnimSpeed(el.dataset.speed); break;
+      case 'setFxScale': setFxScale(el.dataset.scale); break;
+      case 'setFont': setProjectFont(el.dataset.font); break;
+      /* 时间轴横向缩放：只改显示宽度，不动任何时间数据。 */
+      case 'tlZoomIn': case 'tlZoomOut': case 'tlZoomReset': {
+        const cur = Number(S.tlZoom || 1);
+        let next = cur;
+        if (name === 'tlZoomIn') next = Math.min(8, Math.round((cur + 0.5) * 2) / 2);
+        else if (name === 'tlZoomOut') next = Math.max(1, Math.round((cur - 0.5) * 2) / 2);
+        else next = 1;
+        if (next === cur && name !== 'tlZoomReset') break;
+        S.tlZoom = next;
+        try { localStorage.setItem('lumaTlZoom', String(next)); } catch { /* 存不下就算了 */ }
+        render();
+        // 放大后把播放头附近滚到可见位置，不然用户看到的还是最左边
+        const track = $('#overlayTrack') || $('#sceneTrack');
+        if (track && next > 1) track.scrollLeft = Math.max(0, (S.time / Math.max(0.1, duration(S.project))) * track.scrollWidth - track.clientWidth / 2);
+        toast(next === 1 ? '时间轴已回到 1 倍' : '时间轴放大到 ' + next + ' 倍（只改显示，不改时间）');
+        break;
+      }
       case 'showPlay': S.showcasePlaying = !S.showcasePlaying; prevTs = null; render(); break;
       case 'showReset': { const id = S.showcaseId; delete S.showcaseParams[id]; render(); toast('参数已恢复默认'); break; }
       case 'showToProject': toProjectFromShowcase(); break;
@@ -1544,6 +1949,7 @@
       if (k === 'json') { exportJSON(); S.exportOpen = false; $('#modalHost').replaceChildren(); }
       else if (k === 'frame') { exportFrame(); }
       else if (k === 'frames') exportFrames();
+      else if (k === 'prores') exportProRes();
       else if (k === 'webm') exportWebM();
       else if (k === 'render') renderFull();
       else if (k === 'renderMix') renderFull({ mixOverlays: true });
@@ -1572,6 +1978,9 @@
     const t = e.target;
     if (t.id === 'fileImport' && t.files[0]) { importFile(t.files[0]); t.value = ''; return; }
     if (t.id === 'fileAsset' && t.files.length) { addAssets(t.files); t.value = ''; return; }
+    if (t.id === 'customAccent') { unifyAccent(t.value); return; }
+    if (t.id === 'customInk') { setInkColor(t.value); return; }
+    if (t.id === 'fxScaleRange') { setFxScale(t.value); return; }   // 松手才提交，拖动期间不反复记历史
     if (t.dataset.field && (t.tagName === 'SELECT' || t.type === 'color' || t.type === 'checkbox')) {
       const k = t.dataset.field, v = t.type === 'checkbox' ? t.checked : t.value;
       if (S.tab === 'showcase') { const id = S.showcaseId || (D.showcase || [])[0]?.id; S.showcaseParams[id] = S.showcaseParams[id] || {}; S.showcaseParams[id][k] = v; paintShowcase(); }
@@ -1670,7 +2079,69 @@
   }
 
   /* ══════════ 15. 进入 / 退出 ══════════ */
-  function enterApp() {
+  /* ══════════ 授权协议门 ══════════
+     首次使用要先读协议、点同意才能进工作台。
+     和原版一致的做法：协议内容取自仓库的 LICENSE 文件，同意的记录按协议文本指纹存，
+     协议一改版指纹就变，会重新弹一次。
+     取不到协议文件就不拦——不能因为文件缺失把用户挡在门外。 */
+  const EULA_KEY = 'lumaEulaAccepted';
+  function eulaHash(s) {
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return String(h >>> 0);
+  }
+  async function needEula() {
+    try {
+      const r = await fetch('./public/LICENSE.txt');
+      if (!r.ok) return null;                       // 没这个文件就永不弹
+      const t = await r.text();
+      // 有些静态服务器对不存在的路径会回 index.html，按内容识别
+      if (!t.trim() || t.trimStart().startsWith('<!') || t.includes('<html')) return null;
+      let seen = '';
+      try { seen = localStorage.getItem(EULA_KEY) || ''; } catch { return null; }  // 隐私模式记不住，不拦
+      if (seen === eulaHash(t)) return null;
+      return { text: t, hash: eulaHash(t) };
+    } catch { return null; }                        // 取不到不拦
+  }
+  function showEula(eula, onAgree) {
+    /* 挂在哪里要小心：进工作台之前 #modalHost 还不存在，
+       这时候千万不能退到 document.body 再清空 innerHTML——那会把整个页面清掉。
+       自己建一个容器，用完删掉自己。 */
+    let host = $('#modalHost');
+    let temp = null;
+    if (!host) {
+      temp = document.createElement('div');
+      temp.id = 'eulaHost';
+      document.body.appendChild(temp);
+      host = temp;
+    }
+    host.innerHTML = '<div class="luma-modal-bg" id="eulaModal"><div class="luma-modal" style="max-width:720px">' +
+      '<div class="luma-modal-head"><strong>使用前请阅读授权协议</strong></div>' +
+      '<p class="luma-hint" style="margin:0 0 8px">滚动到底部后，点「我已阅读并同意」进入。</p>' +
+      '<div id="eulaBody" style="max-height:46vh;overflow:auto;border:1px solid var(--ms-line);border-radius:10px;padding:12px;background:var(--ms-bg2)">' +
+      '<pre style="white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;margin:0;font-size:13px;line-height:1.7">' + esc(eula.text) + '</pre></div>' +
+      '<div class="luma-card-actions" style="padding:12px 0 0"><button class="ms-primary" id="eulaAgree" disabled>我已阅读并同意</button></div></div></div>';
+    const body = $('#eulaBody'), btn = $('#eulaAgree');
+    // 协议不满一屏时没有"滚到底"这回事，直接亮按钮
+    if (body && body.scrollHeight <= body.clientHeight + 8) btn.disabled = false;
+    if (body) body.addEventListener('scroll', () => {
+      if (body.scrollTop + body.clientHeight >= body.scrollHeight - 24) btn.disabled = false;
+    });
+    if (btn) btn.addEventListener('click', () => {
+      try { localStorage.setItem(EULA_KEY, eula.hash); } catch { /* 记不住也让他进 */ }
+      host.innerHTML = '';
+      if (temp) temp.remove();          // 自己建的容器自己收走
+      onAgree();
+    });
+  }
+
+  async function enterApp() {
+    // 先过协议门。同意过就直接进；没同意过先弹，同意后继续。
+    const eula = await needEula();
+    if (eula) { showEula(eula, () => enterAppInner()); return; }
+    enterAppInner();
+  }
+  function enterAppInner() {
     const app = $('#app'), landing = $('#landing');
     if (!app) return;
     if (landing) landing.hidden = true;
@@ -1681,6 +2152,8 @@
     location.hash = 'app';
     document.title = '叠光 LumaStack · 工作台';
     applyTheme(); render(); cacheImages(); void restoreStoredMedia(S.project);
+    // 工程里存了全局字体就先把它加载好，再重绘一次——不然第一帧会用回落字体
+    if (S.project && S.project.font) void loadProjectFont(S.project.font).then(() => render());
     if (!raf) raf = requestAnimationFrame(tick);
     window.scrollTo(0, 0);
   }
@@ -1781,6 +2254,55 @@
     S.exportBusy = false; paintExport();
   }
 
+  /* ══════════ 崩溃兜底 ══════════
+     任何渲染错误都在这里被接住，页面不整片白屏。
+     和原版 CrashGate 同一个初衷：导入坏文件后整页黑屏，崩了却一个字都不说，
+     用户只能去重装浏览器。至少要留一句人话 + 一个自救按钮。
+     自己绝不能再抛错——所以这里只用最原始的 DOM 操作，不依赖任何框架和页面状态。 */
+  let crashShown = false;
+  function showCrash(raw) {
+    if (crashShown) return;          // 一次崩溃只显示一次，避免连环弹
+    crashShown = true;
+    try {
+      const msg = String((raw && (raw.message || raw.reason && raw.reason.message)) || raw || '未知错误').slice(0, 300);
+      const host = document.createElement('div');
+      host.id = 'crashGate';
+      host.setAttribute('style', 'position:fixed;inset:0;z-index:99999;background:#111317;color:#e8ecf2;'
+        + 'font:14px/1.8 system-ui,-apple-system,"Segoe UI",sans-serif;padding:40px 24px;overflow:auto');
+      host.innerHTML = '<div style="max-width:640px;margin:0 auto">'
+        + '<h1 style="font-size:20px;margin:0 0 12px">页面出错了</h1>'
+        + '<p style="margin:0 0 12px;color:#aab3c0">渲染中断了。<b style="color:#e8ecf2">多数情况不是你的工程文件有问题，而是浏览器环境</b>'
+        + '（插件、翻译、内存不足）。可以先刷新重试；还是不行就把工程 JSON 导出备份，再清空本机存档重来。</p>'
+        + '<pre style="margin:0 0 16px;padding:12px;background:#1a1d24;border-radius:8px;white-space:pre-wrap;'
+        + 'font:12px/1.7 ui-monospace,Consolas,monospace;color:#ffb4a2">' + msg.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c])) + '</pre>'
+        + '<div style="display:flex;gap:10px;flex-wrap:wrap">'
+        + '<button id="crashReload" style="padding:8px 16px;border-radius:8px;border:0;background:#339cff;color:#fff;cursor:pointer">刷新重试</button>'
+        + '<button id="crashWipe" style="padding:8px 16px;border-radius:8px;border:1px solid #2c313a;background:transparent;color:#aab3c0;cursor:pointer">清空本机存档再试</button>'
+        + '</div>'
+        + '<p style="margin:14px 0 0;color:#6f7887;font-size:12px">清空存档只删这台电脑浏览器里存的工程，不会动你导出的 JSON 和视频文件。</p>'
+        + '</div>';
+      document.body.appendChild(host);
+      // 按钮用 onclick 直接绑，不经过任何事件委托（那些可能正是崩掉的环节）
+      const b1 = document.getElementById('crashReload');
+      if (b1) b1.onclick = () => location.reload();
+      const b2 = document.getElementById('crashWipe');
+      if (b2) b2.onclick = () => {
+        try {
+          localStorage.removeItem('lumaProjectV1');
+          localStorage.removeItem('lumaExportJob');
+          localStorage.removeItem('lumaExportAt');
+        } catch { /* 隐私模式下存不了，忽略 */ }
+        location.reload();
+      };
+    } catch { /* 兜底本身失败就彻底放弃，至少不让情况更糟 */ }
+  }
+  window.addEventListener('error', e => {
+    // 图片/媒体加载失败之类的不算崩溃，别打扰用户
+    if (e && e.target && e.target !== window && (e.target.tagName === 'IMG' || e.target.tagName === 'VIDEO' || e.target.tagName === 'AUDIO')) return;
+    showCrash(e.error || e.message);
+  });
+  window.addEventListener('unhandledrejection', e => showCrash(e.reason));
+
   function boot() {
     // 检查依赖是否都到位，缺了就在页面里明说，不留空壳
     const missing = [];
@@ -1796,7 +2318,7 @@
         const cfg = localConfig();
         return {
           name: '叠光网页工作台', version: 2, transport: 'browser-javascript',
-          operations: ['catalog', 'getProject', 'validateProject', 'replaceProject', 'scenes', 'renderCheck', 'render', 'renderStatus'],
+          operations: ['catalog', 'getProject', 'validateProject', 'replaceProject', 'scenes', 'setGlobalStyle', 'renderCheck', 'render', 'renderStatus'],
           nativeRender: {
             available: !!(cfg && cfg.native),
             endpoint: (cfg && cfg.native) || null,
@@ -1873,6 +2395,36 @@
         if (opts && (opts.textPolicy === 'strict' || opts.textPolicy === 'clip')) project.textPolicy = opts.textPolicy;
         // 要带动效卡出片，必须显式说 true——默认不改变原有行为。
         if (opts && opts.mixOverlays === true) project.mixOverlays = true;
+        /* 全局样式：Agent 一次调用就能"设好样式顺便出片"。
+           注意只影响这次提交的工程，不改工作台里正在编辑的工程——
+           Agent 不该偷偷改掉用户手头的东西。 */
+        if (opts && opts.style && typeof opts.style === 'object') {
+          const st = opts.style;
+          if (st.accent) {
+            const hex = String(st.accent).trim();
+            if (!/^#[0-9a-fA-F]{6}$/.test(hex)) throw new Error('强调色要用 #RRGGBB 写法');
+            // 按"这张卡支不支持强调色"判断，不按 params 里有没有这个字段
+            (project.overlays || []).forEach(c => {
+              if (c && cardSupportsAccent(c.kind)) { c.params = c.params || {}; c.params.accent = hex; }
+            });
+          }
+          if (st.ink) {
+            const hex = String(st.ink).trim();
+            if (!/^#[0-9a-fA-F]{6}$/.test(hex)) throw new Error('文字色要用 #RRGGBB 写法');
+            project.inkColor = hex;
+          }
+          if (st.animSpeed !== undefined && st.animSpeed !== null) {
+            const n = Number(st.animSpeed);
+            if (!Number.isFinite(n) || n < 0.25 || n > 3) throw new Error('动画速度要在 0.25 到 3 之间');
+            project.animSpeed = n;
+          }
+          if (st.fxScale !== undefined && st.fxScale !== null) {
+            const n = Number(st.fxScale);
+            if (!Number.isFinite(n) || n < 0.5 || n > 1.6) throw new Error('特效大小要在 0.5 到 1.6 之间');
+            project.fxScale = n;
+          }
+          if (st.font) project.font = String(st.font).trim();
+        }
         const res = await fetch(cfg.native.replace(/\/$/, '') + '/api/render', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project }) }).catch(e => { throw new Error(friendlyNetError(e, cfg.native)); });
         const body = await res.json();
         // Agent 提交的也要记下来，刷新后能接回来。
@@ -1901,6 +2453,50 @@
         const next = validateProject(input);
         commit(() => { S.project = next; S.time = 0; S.sel = null; S.tab = 'make'; setPlaying(false); });
         return { ok: true, name: next.name, scenes: next.scenes.length, overlays: next.overlays.length };
+      },
+      /* 设置全局样式（强调色/文字色/动画速度/特效大小/字体）。
+         Agent 想出一支统一配色的片子，靠逐张改参数太慢；这里一次改全部。
+         不传的值保持原样，传 null 表示恢复默认。
+         返回实际生效的值，Agent 不用回头猜。 */
+      setGlobalStyle(style) {
+        if (!S.project) throw new Error('请先打开工作台');
+        if (!style || typeof style !== 'object') throw new Error('没有给出要改的样式');
+        const applied = {};
+        const has = k => Object.prototype.hasOwnProperty.call(style, k);
+        commit(() => {
+          if (has('accent')) {
+            const hex = String(style.accent || '').trim();
+            if (hex && !/^#[0-9a-fA-F]{6}$/.test(hex)) throw new Error('强调色要用 #RRGGBB 写法');
+            let n = 0;
+            if (hex) n = applyAccentToAll(hex);
+            applied.accent = hex; applied.accentCards = n;
+          }
+          if (has('ink')) {
+            const hex = String(style.ink || '').trim();
+            if (hex && !/^#[0-9a-fA-F]{6}$/.test(hex)) throw new Error('文字色要用 #RRGGBB 写法');
+            if (hex) S.project.inkColor = hex; else delete S.project.inkColor;
+            applied.ink = hex || null;
+          }
+          if (has('animSpeed')) {
+            const n = Number(style.animSpeed);
+            if (!Number.isFinite(n) || n < 0.25 || n > 3) throw new Error('动画速度要在 0.25 到 3 之间');
+            if (n === 1) delete S.project.animSpeed; else S.project.animSpeed = n;
+            applied.animSpeed = n;
+          }
+          if (has('fxScale')) {
+            const n = Number(style.fxScale);
+            if (!Number.isFinite(n) || n < 0.5 || n > 1.6) throw new Error('特效大小要在 0.5 到 1.6 之间');
+            if (Math.abs(n - 1) < 0.001) delete S.project.fxScale; else S.project.fxScale = n;
+            applied.fxScale = n;
+          }
+          if (has('font')) {
+            const f = String(style.font || '').trim();
+            if (f && !FONT_CHOICES.some(([k]) => k === f)) throw new Error('字体只能是：' + FONT_CHOICES.map(([k]) => k || '默认').join('、'));
+            if (f) S.project.font = f; else delete S.project.font;
+            applied.font = f || null;
+          }
+        });
+        return Object.assign({ ok: true }, applied);
       },
     });
     // 暴露给验收脚本

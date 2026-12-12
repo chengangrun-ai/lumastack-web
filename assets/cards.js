@@ -10,14 +10,32 @@
   H.easeOutCubic = x => 1 - Math.pow(1 - x, 3);
   H.easeInOutCubic = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
   H.rgba = (hex, a) => { const h = String(hex || '#ffffff').replace('#', ''); const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16); return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'; };
-  H.font = (size, weight, mono) => (weight || 400) + ' ' + size + 'px ' + (mono ? '"Geist Mono","Noto Sans SC",monospace' : 'Geist,"Noto Sans SC","Microsoft YaHei",sans-serif');
+  /* 全局字体（工程上的 font）：正文用的字族。
+     用模块级变量而不是给每个调用点加参数——H.font 有 4 个调用点，全都不带 env，
+     加法参数要全改一遍，容易漏。渲染前调 setFont 一次即可。
+     等宽那块（数字、代码）不受全局字体影响，保持 Geist Mono，否则数字对不齐。 */
+  let CURRENT_FONT = null;
+  H.setFont = name => { CURRENT_FONT = (typeof name === 'string' && name.trim()) ? name.trim() : null; };
+  H.getFont = () => CURRENT_FONT;
+  H.font = (size, weight, mono) => {
+    const base = mono
+      ? '"Geist Mono","Noto Sans SC",monospace'
+      : 'Geist,"Noto Sans SC","Microsoft YaHei",sans-serif';
+    // 选了全局字体就放到最前面，后面的仍作兜底（缺字时不会变成方块）
+    const fam = (!mono && CURRENT_FONT) ? ('"' + CURRENT_FONT + '",' + base) : base;
+    return (weight || 400) + ' ' + size + 'px ' + fam;
+  };
   H.rr = (ctx, x, y, w, h, r) => { r = Math.min(r || 0, w / 2, h / 2); ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); };
   H.color = (v, env, def) => {
-    if (!v) return def || (env.theme === 'dark' ? '#eef2f8' : '#141a24');
+    // 全局文字色（env.ink）：盖住主题的 ink，次要文字同色降透明度。和原版 inkVars 一致。
+    const ink = env.ink;
+    let irgb = null;
+    if (ink) { const m = /^#([0-9a-fA-F]{6})$/.exec(String(ink).trim()); if (m) irgb = [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16)); }
+    if (!v) return def || (ink || (env.theme === 'dark' ? '#eef2f8' : '#141a24'));
     if (v === 'accent') return env.accent; if (v === 'orange') return env.orange;
-    if (v === 'ink') return env.theme === 'dark' ? '#eef2f8' : '#141a24';
-    if (v === 'muted') return env.theme === 'dark' ? 'rgba(230,238,250,.62)' : 'rgba(20,30,50,.62)';
-    if (v === 'faint') return env.theme === 'dark' ? 'rgba(230,238,250,.34)' : 'rgba(20,30,50,.34)';
+    if (v === 'ink') return ink || (env.theme === 'dark' ? '#eef2f8' : '#141a24');
+    if (v === 'muted') return irgb ? `rgba(${irgb[0]},${irgb[1]},${irgb[2]},.68)` : (env.theme === 'dark' ? 'rgba(230,238,250,.62)' : 'rgba(20,30,50,.62)');
+    if (v === 'faint') return irgb ? `rgba(${irgb[0]},${irgb[1]},${irgb[2]},.44)` : (env.theme === 'dark' ? 'rgba(230,238,250,.34)' : 'rgba(20,30,50,.34)');
     if (v === 'panel') return env.theme === 'dark' ? 'rgba(22,28,38,.86)' : 'rgba(255,255,255,.9)';
     if (v === 'panel2') return env.theme === 'dark' ? 'rgba(30,38,52,.9)' : 'rgba(240,244,250,.95)';
     return v;
@@ -282,9 +300,27 @@
   const TOG = (k, l) => C(k, l, 'toggle');
   const L = (type, extra) => Object.assign({ type }, extra || {});
 
+  /* 每张卡都该有的通用参数：落位 + 像素微调。
+     原版 17 张卡有 position/side、20 张有 offsetX/offsetY，
+     但我的卡是逐张手写的，这些通用项一直没加——
+     结果就是"两张卡同屏必然叠在一起"，调不开。
+     在这里统一注入，26 张卡一次到位，不用改 26 处。 */
+  const COMMON_DEFAULTS = { position: 'center', offsetX: 0, offsetY: 0 };
+  const COMMON_CONTROLS = [
+    { key: 'position', label: '落位', type: 'select', options: [
+      { label: '居中', value: 'center' }, { label: '顶部', value: 'top' }, { label: '底部', value: 'bottom' },
+      { label: '靠左', value: 'left' }, { label: '靠右', value: 'right' },
+    ] },
+    { key: 'offsetX', label: '水平偏移', type: 'range', min: -600, max: 600, step: 10, unit: 'px' },
+    { key: 'offsetY', label: '垂直偏移', type: 'range', min: -400, max: 400, step: 10, unit: 'px' },
+  ];
+
   function def(store, id, name, group, desc, dur, defaults, controls, layers) {
     store[id] = {
-      name, group, description: desc, duration: dur, defaults, controls,
+      name, group, description: desc, duration: dur,
+      // 通用参数垫底，卡自己的同名声明优先
+      defaults: Object.assign({}, COMMON_DEFAULTS, defaults),
+      controls: [...COMMON_CONTROLS, ...(controls || [])],
       draw(ctx, t, p, env) {
         const length = Number(p && p.__duration);
         const merged = Object.assign({}, defaults, p || {});

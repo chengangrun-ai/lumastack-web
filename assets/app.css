@@ -210,6 +210,9 @@
 .ms-preview-heading strong { font-size: 14px; font-weight: 500; }
 .ms-preview-heading div > span { margin-left: 12px; color: var(--ms-muted); font-size: 12px; }
 .ms-format-badge { color: var(--ms-muted); font-size: 12px; white-space: nowrap; }
+/* 安全区参考线开关：标题行右侧的紧凑按钮，激活时描边高亮 */
+.ms-guide-toggle { font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--ms-border); background: transparent; color: var(--ms-muted); white-space: nowrap; }
+.ms-guide-toggle.is-on { border-color: var(--ms-accent); color: var(--ms-accent); }
 .ms-preview-area {
   display: grid;
   place-items: center;
@@ -232,6 +235,24 @@
   background: #0d0d0d;
 }
 .ms-stage-inner { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; overflow: hidden; background: #0d0d0d; }
+
+/* 安全区参考线：只在预览里画，不进成片。
+   几何照原版（1920×1080 基准）换算成百分比，画布缩到多小都对得上：
+   上下留 48px = 4.444%，安全区左右各 720px = 37.5%，槽位宽 600px = 31.25%、距边 120px = 6.25%。 */
+.luma-guide { position: absolute; top: 4.444%; bottom: 4.444%; pointer-events: none; border-radius: 8px; }
+.luma-guide-safe { left: 37.5%; right: 37.5%; border: 1px dashed rgba(245, 245, 247, .28); }
+.luma-guide-safe::after { content: "安全区"; position: absolute; top: 8px; left: 50%; transform: translateX(-50%); font-size: 11px; letter-spacing: .08em; color: rgba(245, 245, 247, .5); }
+.luma-guide-slot { width: 31.25%; border: 1px dashed rgba(245, 245, 247, .16); }
+.luma-guide-slot-left { left: 6.25%; }
+.luma-guide-slot-right { right: 6.25%; }
+
+/* 人物占位：没导入口播视频时，画一个人形剪影，提醒别把卡放到脸上。
+   几何照原版（人占画面中下 480×900，身子 360×520，头是直径 190 的圆），
+   全部换成百分比，画布缩到多小都成比例。只在预览显示，不进成片。 */
+.luma-person { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); width: 25%; height: 83.33%; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
+.luma-person-body { position: relative; width: 75%; height: 57.78%; background: rgba(230, 238, 250, .06); border: 1px solid rgba(230, 238, 250, .16); border-radius: 180px 180px 0 0; }
+.luma-person-body::before { content: ""; position: absolute; top: -23.56%; left: 50%; transform: translateX(-50%); width: 39.58%; aspect-ratio: 1; border-radius: 50%; background: rgba(230, 238, 250, .06); border: 1px solid rgba(230, 238, 250, .16); }
+.luma-person-tag { position: absolute; bottom: 6.67%; font-size: 13px; letter-spacing: .3em; color: rgba(230, 238, 250, .4); }
 .ms-native-frame { position: absolute; inset: 0; width: 1920px; height: 1080px; border: 0; pointer-events: none; background: #0d0d0d; }
 .ms-stage-inner > .ms-original-layer.stage {
   position: absolute;
@@ -271,6 +292,11 @@
 .ms-scrubber input { width: 100%; height: 16px; margin: 0; accent-color: var(--ms-ink); cursor: pointer; }
 .ms-track { display: flex; align-items: center; gap: 12px; min-height: 36px; margin-top: 8px; }
 .ms-track-clips { display: flex; flex: 1; min-width: 0; min-height: 36px; gap: 4px; overflow-x: auto; }
+/* 时间轴缩放：放大后两行都能横向滚，左边标签钉住不跟着滚走 */
+.ms-scrubber, .ms-track { overflow-x: auto; overflow-y: hidden; }
+.ms-scrubber > span, .ms-track-label { position: sticky; left: 0; z-index: 1; background: var(--ms-bg); }
+.ms-tl-zoom { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; }
+.ms-app .ms-tl-zoom button { min-width: 26px; padding: 0 6px; font-size: 12px; }
 .ms-app .ms-clip { position: relative; justify-content: space-between; min-width: 64px; height: 36px; padding: 0 10px; gap: 8px; overflow: hidden; border: 1px solid var(--ms-border); border-radius: 6px; background: var(--ms-control); text-align: left; }
 .ms-clip > span { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .ms-clip small { color: var(--ms-muted); font: 12px/1.5 ui-monospace, Consolas, monospace; }
@@ -430,6 +456,18 @@
 .luma-filter { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .luma-filter button { height: 28px; padding: 0 12px; border-radius: 8px; color: var(--ms-muted); font-size: 12px; }
 .luma-filter button.is-active { border-color: var(--ms-accent); background: color-mix(in srgb, var(--ms-accent) 10%, var(--ms-bg)); color: var(--ms-ink); }
+/* 全局强调色的色块：整块就是那个颜色，名字压在底部半透明条上，任何色都看得清 */
+.luma-swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.luma-swatch { position: relative; min-width: 76px; height: 44px; border-radius: 8px; border: 1px solid var(--ms-border-strong); padding: 0; cursor: pointer; overflow: hidden; }
+.luma-swatch span { position: absolute; left: 0; right: 0; bottom: 0; font-size: 11px; line-height: 18px; color: #fff; background: rgba(0, 0, 0, .42); }
+.luma-swatch-custom { display: flex; align-items: center; justify-content: center; background: var(--ms-control); }
+.luma-swatch-custom input[type=color] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+.luma-swatch-clear { background: var(--ms-control); }
+.luma-swatch-clear span { background: transparent; color: var(--ms-ink); }
+/* 特效整体大小的滑块行：滑块占满，右边跟个百分比 */
+.luma-scale-row { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; }
+.luma-scale-row input[type=range] { flex: 1; accent-color: var(--ms-accent); }
+.luma-scale-row strong { min-width: 48px; text-align: right; font-size: 14px; }
 
 /* 卡片网格 */
 .luma-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(228px, 1fr)); gap: 16px; }

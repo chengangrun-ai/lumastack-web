@@ -24,6 +24,8 @@
 <body>
 <canvas id="stage" width="1920" height="1080"></canvas>
 
+<!-- 字体必须注册进来，否则 canvas 画字只能回落默认字体，成片字体会和预览不一样 -->
+<link rel="stylesheet" href="./fonts/fonts.css">
 <script src="./bundle.js"></script>
 <script src="./assets-bundle.js"></script>
 <script src="./cards.js"></script>
@@ -38,6 +40,11 @@
   var errors = [];
 
   // 和工作台保持一致的画布环境
+  /* 全局样式（目前只有文字色）。服务端在建卡之前调一次 setStyle，
+     这样叠到成片里的字色和网页预览里看到的一致——不一致就等于骗人。 */
+  var style = { ink: null, animSpeed: 1, fxScale: 1, font: null };
+  // 最近一帧算出来的卡片内时间，供验收直接读（不参与绘制）
+  var lastLocalT = null;
   function env() {
     return {
       W: W, H: H,
@@ -45,8 +52,35 @@
       accent: '#339cff',
       orange: '#ff6a45',
       helper: window.CardHelpers || {},
+      ink: style.ink || undefined,
     };
   }
+  /* 设置全局样式。返回 Promise —— 服务端要等它完成再开始逐帧截图，
+     否则字体还没下载就去画，浏览器会静默回落，成片字体会和预览不一样。 */
+  window.setStyle = function (s) {
+    var ink = (s && /^#[0-9a-fA-F]{6}$/.test(String(s.ink || ''))) ? s.ink : null;
+    var sp = Number(s && s.animSpeed);
+    var fx = Number(s && s.fxScale);
+    /* 字体名要在已注册的家族里出现过才认，否则浏览器会静默回落，
+       看起来"设了但没变"，成片和预览就对不上。 */
+    var want = (s && typeof s.font === 'string' && s.font.trim()) ? s.font.trim() : null;
+    var known = false;
+    if (want && document.fonts && typeof document.fonts.forEach === 'function') {
+      document.fonts.forEach(function (f) { if (f.family === want) known = true; });
+    }
+    style = {
+      ink: ink,
+      animSpeed: (Number.isFinite(sp) && sp > 0 && sp <= 3) ? sp : 1,
+      fxScale: (Number.isFinite(fx) && fx >= 0.2 && fx <= 3) ? fx : 1,
+      font: known ? want : null,
+    };
+    var done = { ok: true, ink: style.ink, animSpeed: style.animSpeed, fxScale: style.fxScale, font: style.font };
+    if (!style.font || !document.fonts || typeof document.fonts.load !== 'function') return Promise.resolve(done);
+    return Promise.all([
+      document.fonts.load('600 40px "' + style.font + '"', '叠光测试 LumaStack 0123').catch(function () {}),
+      document.fonts.load('400 40px "' + style.font + '"', '叠光测试 LumaStack 0123').catch(function () {}),
+    ]).then(function () { return done; });
+  };
 
   /* 设置要画的卡。服务端在开始逐帧之前调一次。
      cards: [{ kind, start, end, params }] */
@@ -60,19 +94,33 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, W, H);          // 关键：清成全透明，不是填黑
     var e = env();
+    // 全局字体：整帧画之前设一次，卡片里的文字就会用这个字族
+    if (window.CardHelpers && window.CardHelpers.setFont) window.CardHelpers.setFont(style.font);
     var active = cards.filter(function (c) { return t >= c.start && t < c.end; });
+    // 特效整体大小：围绕画面中心缩放卡片层（和网页预览同一规则）
+    if (active.length && style.fxScale !== 1) {
+      ctx.save();
+      ctx.translate(W / 2, H / 2);
+      ctx.scale(style.fxScale, style.fxScale);
+      ctx.translate(-W / 2, -H / 2);
+    }
     for (var i = 0; i < active.length; i++) {
       var c = active[i];
       var def = CARDS[c.kind];
       if (!def) continue;
       ctx.save();
       try {
-        def.draw(ctx, t - c.start, Object.assign({}, c.params || {}, { __duration: c.end - c.start }), e);
+        // 倍速：压缩卡片内的流逝时间，夹在卡时长内（和网页预览同一规则）
+        var span = c.end - c.start;
+        var localT = Math.min((t - c.start) * style.animSpeed, span);
+        lastLocalT = { t: t, speed: style.animSpeed, localT: localT };
+        def.draw(ctx, localT, Object.assign({}, c.params || {}, { __duration: span }), e);
       } catch (err) {
         errors.push({ kind: c.kind, message: String(err && err.message || err).slice(0, 120) });
       }
       ctx.restore();
     }
+    if (active.length && style.fxScale !== 1) ctx.restore();   // 收掉缩放层
     return { ok: true, active: active.length };
   };
 
@@ -84,6 +132,7 @@
   };
 
   window.getErrors = function () { return errors.slice(0, 8); };
+  window.lastLocalT = function () { return lastLocalT; };
   window.describe = function () {
     return { w: W, h: H, cards: Object.keys(CARDS).length, helpers: !!window.CardHelpers };
   };

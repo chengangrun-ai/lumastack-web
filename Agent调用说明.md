@@ -69,7 +69,19 @@ window.LumaAgent.validateProject(project);
 
 // 替换整个工程（会保存到本机存档）
 window.LumaAgent.replaceProject(project);
+
+// 一次设定整支片子的统一样式（会改工程并保存）
+window.LumaAgent.setGlobalStyle({
+  accent: '#e88686',     // 强调色：批量改写所有卡的 accent 参数
+  ink: '#ffd9c9',        // 正文色
+  animSpeed: 1.25,       // 动画倍速 0.25~3，1 是原速
+  fxScale: 0.9,          // 特效整体大小 0.5~1.6，1 是原样
+  font: 'Geist',         // 字族：Geist / PuHuiTi / Anton
+});
 ```
+
+`setGlobalStyle` 只改你传了的项，其余保持原样。传 `null` 表示恢复该项默认。
+非法值会直接报错，不会静默改错。
 
 ### 出片类
 
@@ -87,7 +99,7 @@ await window.LumaAgent.renderStatus(job.id);
 // → 完成时带 url；任务不存在时 httpStatus: 404, taskGone: true
 ```
 
-### 四个出片选项
+### 五个出片选项
 
 | 选项 | 取值 | 作用 |
 |---|---|---|
@@ -95,6 +107,25 @@ await window.LumaAgent.renderStatus(job.id);
 | `textPolicy` | `'strict'` / `'clip'` | 文字超限时：`strict` 只报告并给缩短预览；`clip` 明确选择后才按限制缩短出片数据（工程原文不动） |
 | `renderQuality` | `50`–`100` | 截图质量。默认 `80`（比原版 96 快约 18%、体积只 56%）；`96` 是原版画质 |
 | `mixOverlays` | `true` / `false` | 是否把工程里的动效卡也叠进成片。默认 `false`（只出场景）。设为 `true` 时，画面和卡合成一个 mp4 文件，不用再去剪辑软件对轨 |
+| `style` | 对象 | 一次设定这支片子的统一样式（强调色/文字色/倍速/大小/字体）。**只影响这次提交，不改工作台里正在编辑的工程** |
+
+**关于 `style`**：
+
+```js
+await window.LumaAgent.render({
+  style: { accent: '#e88686', ink: '#ffd9c9', animSpeed: 1.25, fxScale: 0.9, font: 'Geist' },
+});
+```
+
+| 字段 | 取值 | 作用 |
+|---|---|---|
+| `accent` | `#RRGGBB` | 批量改写所有卡的强调色 |
+| `ink` | `#RRGGBB` | 正文颜色 |
+| `animSpeed` | `0.25`–`3` | 动画倍速，1 是原速 |
+| `fxScale` | `0.5`–`1.6` | 特效整体大小，1 是原样 |
+| `font` | `Geist` / `PuHuiTi` / `Anton` | 字族 |
+
+不传的项保持原样，非法值直接报错。**它不会改你手头正在编辑的工程**——Agent 不该偷偷改用户的工程。
 
 **关于 `mixOverlays`**：
 

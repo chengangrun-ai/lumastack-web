@@ -5,6 +5,7 @@
    2. 桌面软件 Agent 接口（公子视频屋）—— 可选，需要软件在跑。
    工具名带 native- 前缀的走第一条，其余走第二条。 */
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import readline from 'node:readline';
@@ -40,12 +41,23 @@ const mixOverlaysProp={
   type:'boolean',
   description:'是否把工程里的动效卡（overlays）也叠进成片。默认 false，只出场景。设 true 时画面和卡合成一个文件。叠卡约每帧 0.1 秒；卡都在片子时长之外或类型不认识时会跳过，并在结果的 overlaySkipped 里说明原因，不算失败。',
 };
+const styleProp={
+  type:'object',
+  description:'一次设定整支片子的统一样式，省得逐张卡改参数。accent 是 #RRGGBB 的强调色（会批量改写所有卡的 accent 参数）；ink 是 #RRGGBB 的正文色；animSpeed 是动画倍速 0.25~3；fxScale 是特效整体大小 0.5~1.6；font 是字族名（Geist / PuHuiTi / Anton）。都不写就是不改。',
+  properties:{
+    accent:{type:'string',description:'强调色，#RRGGBB 写法'},
+    ink:{type:'string',description:'正文颜色，#RRGGBB 写法'},
+    animSpeed:{type:'number',description:'动画倍速，0.25 到 3，1 是原速'},
+    fxScale:{type:'number',description:'特效整体大小，0.5 到 1.6，1 是原样'},
+    font:{type:'string',description:'字族名：Geist / PuHuiTi / Anton'},
+  },
+};
 const tools=[
   // ── 开源出片服务：不需要桌面软件 ──
   {name:'native-health',description:'检查本机出片服务是否可用（模板包、python音频库、浏览器）',inputSchema:{...obj,properties:{}}},
   {name:'native-scenes',description:'列出 27 组原生场景：时长、字段数、是否需要媒体素材',inputSchema:{...obj,properties:{}}},
-  {name:'native-check',description:'预检工程能否被出片引擎接受，不渲染；缺字段、缺素材、文字超限都会列出。返回 issues 时请转述给用户，不要自己改成 clip。',inputSchema:{...obj,properties:{project,useDemoMedia:useDemoMediaProp,textPolicy:textPolicyProp,mixOverlays:mixOverlaysProp},required:['project']}},
-  {name:'native-render',description:'提交一次出片任务，返回任务号；随后用 native-status 查询。每次调用都会真的渲染，切勿重复提交。',inputSchema:{...obj,properties:{project,useDemoMedia:useDemoMediaProp,textPolicy:textPolicyProp,mixOverlays:mixOverlaysProp},required:['project']}},
+  {name:'native-check',description:'预检工程能否被出片引擎接受，不渲染；缺字段、缺素材、文字超限都会列出。返回 issues 时请转述给用户，不要自己改成 clip。',inputSchema:{...obj,properties:{project,useDemoMedia:useDemoMediaProp,textPolicy:textPolicyProp,mixOverlays:mixOverlaysProp,style:styleProp},required:['project']}},
+  {name:'native-render',description:'提交一次出片任务，返回任务号；随后用 native-status 查询。每次调用都会真的渲染，切勿重复提交。',inputSchema:{...obj,properties:{project,useDemoMedia:useDemoMediaProp,textPolicy:textPolicyProp,mixOverlays:mixOverlaysProp,style:styleProp},required:['project']}},
   {name:'native-status',description:'查询出片任务状态与成片地址。status=done 时 url 可下载；taskGone=true 表示任务已被清理或服务重启过，需要重新提交。',inputSchema:{...obj,properties:{id:{type:'string',minLength:1,description:'native-render 返回的任务号，形如 43fd6d09-acc4-4f7e-9797-3cf41c34e427'}},required:['id']}},
   // ── 桌面软件 Agent 接口：可选 ──
   {name:'catalog',description:'读取桌面软件的资源目录（需要软件在运行）',inputSchema:{...obj,properties:{}}},
@@ -92,7 +104,7 @@ function input(name,args){
   if(!isObj(args))throw Error('工具参数必须为对象');
   const allow={
     catalog:[],resolve:['query','scope'],validate:['project'],prepare:['project'],render:['project'],status:['id'],
-    'native-health':[],'native-scenes':[],'native-check':['project','useDemoMedia','textPolicy','mixOverlays'],'native-render':['project','useDemoMedia','textPolicy','mixOverlays'],'native-status':['id'],
+    'native-health':[],'native-scenes':[],'native-check':['project','useDemoMedia','textPolicy','mixOverlays','style'],'native-render':['project','useDemoMedia','textPolicy','mixOverlays','style'],'native-status':['id'],
   }[name];
   if(!allow)throw Error('未知工具');
   if(Object.keys(args).some(k=>!allow.includes(k)))throw Error('工具参数包含未知字段');
@@ -111,6 +123,35 @@ function input(name,args){
     const project = extra.textPolicy ? { ...p, textPolicy: extra.textPolicy } : { ...p };
     // 只有明确要叠卡才开，默认保持原来的"只出场景"。
     if (extra.mixOverlays === true) project.mixOverlays = true;
+    /* 全局样式：Agent 一次调用就能设好配色再出片，不用逐张改参数。
+       写进 project 的顶层字段，服务端和叠卡页都会读。 */
+    const st = extra.style;
+    if (st && typeof st === 'object') {
+      if (st.accent) {
+        const hex = String(st.accent).trim();
+        if (!/^#[0-9a-fA-F]{6}$/.test(hex)) throw new Error('强调色要用 #RRGGBB 写法');
+        // 按"这张卡支不支持强调色"判断，不按 params 里有没有这个字段
+        (project.overlays || []).forEach(c => {
+          if (c && cardSupportsAccent(c.kind)) { c.params = c.params || {}; c.params.accent = hex; }
+        });
+      }
+      if (st.ink) {
+        const hex = String(st.ink).trim();
+        if (!/^#[0-9a-fA-F]{6}$/.test(hex)) throw new Error('文字色要用 #RRGGBB 写法');
+        project.inkColor = hex;
+      }
+      if (st.animSpeed !== undefined && st.animSpeed !== null) {
+        const n = Number(st.animSpeed);
+        if (!Number.isFinite(n) || n < 0.25 || n > 3) throw new Error('动画速度要在 0.25 到 3 之间');
+        project.animSpeed = n;
+      }
+      if (st.fxScale !== undefined && st.fxScale !== null) {
+        const n = Number(st.fxScale);
+        if (!Number.isFinite(n) || n < 0.5 || n > 1.6) throw new Error('特效大小要在 0.5 到 1.6 之间');
+        project.fxScale = n;
+      }
+      if (st.font) project.font = String(st.font).trim();
+    }
     return { project, useDemoMedia: extra.useDemoMedia === true };
   };
   if(name==='native-check')return {native:true,route:'/api/check',method:'POST',body:textBody(args.project,args)};
@@ -146,6 +187,27 @@ function requestNative(base,op){return new Promise((resolve,reject)=>{
 /* 出片服务没在跑时，把 27 组场景的可用性直接告诉 Agent，不让它瞎试。 */
 const PORT_COUNTS={wall:62,feedback:10,banner:1};
 const portCount=p=>PORT_COUNTS[p]||1;
+
+/* 哪些卡支持强调色 —— 桥是纯 Node 进程，没有卡片渲染器，
+   只能靠 original-params.json 这份参数清单判断。
+   不能"给所有卡都塞 accent"：不支持的卡会多出一个废字段，
+   用户再导出工程时看着莫名其妙。
+   同步读一次就够：文件很小，每个请求都读会拖慢响应。 */
+let CARD_PARAMS = null;
+function loadCardParams() {
+  if (CARD_PARAMS) return CARD_PARAMS;
+  try {
+    const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'original-params.json');
+    CARD_PARAMS = JSON.parse(readFileSync(file, 'utf8'));
+  } catch { CARD_PARAMS = {}; }
+  return CARD_PARAMS;
+}
+function cardSupportsAccent(kind) {
+  const def = loadCardParams()[kind];
+  if (!def || !Array.isArray(def.params)) return false;
+  return def.params.some(p => p.key === 'accent');
+}
+
 async function nativeScenesFallback(){
   const file=path.join(path.dirname(fileURLToPath(import.meta.url)),'original-contract.json');
   const contract=JSON.parse(await fs.readFile(file,'utf8'));

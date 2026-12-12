@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "noEmit": true,
+    "strict": true,
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "types": [],
+    "lib": ["es2022", "dom"],
+    "paths": {
+      "../effects/registry": ["./src/effects/__luma_empty.ts"],
+      "./effects/registry": ["./src/effects/__luma_empty.ts"]
+    }
+  },
+  "files": [
+    "src/__luma_shims.d.ts",
+    "src/__luma_type_check.ts"
+  ]
+}

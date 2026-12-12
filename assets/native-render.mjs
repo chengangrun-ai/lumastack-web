@@ -670,6 +670,53 @@ function textErrorPayload(e) {
   return { ok: false, error: String((e && e.message) || e) };
 }
 
+/* 从 STORE 格式的 ZIP 里取出所有 PNG。
+   网页端打包用的是不压缩的 ZIP（method 0），所以这里只要顺序读 local header，
+   数据段就是原始 PNG 字节，不需要解压库。 */
+function unzipStore(buf) {
+  const out = [];
+  let p = 0;
+  while (p + 30 <= buf.length) {
+    if (buf.readUInt32LE(p) !== 0x04034b50) break;      // local file header 签名
+    const nameLen = buf.readUInt16LE(p + 26);
+    const extraLen = buf.readUInt16LE(p + 28);
+    const size = buf.readUInt32LE(p + 18);              // 压缩后大小（STORE 模式下等于原始大小）
+    const nameStart = p + 30;
+    const dataStart = nameStart + nameLen + extraLen;
+    if (dataStart + size > buf.length) break;
+    const name = buf.slice(nameStart, nameStart + nameLen).toString('utf8');
+    if (/\.png$/i.test(name)) out.push({ name, data: buf.slice(dataStart, dataStart + size) });
+    p = dataStart + size;
+  }
+  return out;
+}
+
+/* PNG 序列 → ProRes 4444 透明 MOV。
+   参数照原版踩过的坑来的，尤其是 premultiply：
+   剪映按**预乘 alpha**合成 ProRes 4444（dst*(1-a) + c，而不是 dst*(1-a) + c*a）。
+   不预乘的话，全透明区的 RGB 是近白垃圾值，会被直接加进画面，
+   半透明羽化区在成片里会烧成一圈白边。 */
+async function framesToProRes(pngs, outFile, fps = 60, onProgress) {
+  const work = path.join(path.dirname(outFile), 'prores-src');
+  await fs.rm(work, { recursive: true, force: true });
+  await fs.mkdir(work, { recursive: true });
+  // ffmpeg 的 %06d 从 1 开始，按名字里的帧号重排，保证顺序不乱
+  const sorted = pngs.slice().sort((a, b) => a.name.localeCompare(b.name));
+  for (let i = 0; i < sorted.length; i++) {
+    await fs.writeFile(path.join(work, 'frame_' + String(i + 1).padStart(6, '0') + '.png'), sorted[i].data);
+    if (onProgress && i % 50 === 0) onProgress(i + 1, sorted.length);
+  }
+  const fpsArg = Math.abs(fps - 29.97) < 0.01 ? '30000/1001' : String(fps);
+  await run('ffmpeg', [
+    '-y', '-framerate', fpsArg, '-i', 'frame_%06d.png',
+    '-vf', 'premultiply=inplace=1',
+    '-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', '-vendor', 'apl0',
+    outFile,
+  ], { cwd: work, template: false });
+  await fs.rm(work, { recursive: true, force: true });
+  return sorted.length;
+}
+
 const server = http.createServer(async (req, res) => {
   const origin = cors(req, res);
   if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
@@ -767,6 +814,44 @@ const server = http.createServer(async (req, res) => {
     return json(res, 202, { ok: true, id, statusUrl: '/api/job/' + id });
   }
 
+  /* 透明层 PNG 序列（打包成不压缩 ZIP）→ ProRes 4444 透明 MOV。
+     网页端已经把每帧画好了，这里只负责编码——两边用同一批像素，
+     不会出现"PNG 和 MOV 画面不一致"。 */
+  if (url === '/api/prores' && req.method === 'POST') {
+    const chunks = [];
+    let total = 0;
+    const LIMIT = 600 * 1024 * 1024;          // 600MB 上限，防止误传大文件把内存吃满
+    try {
+      for await (const c of req) {
+        total += c.length;
+        if (total > LIMIT) return json(res, 413, { ok: false, error: '上传内容超过 600MB，请缩短时长再导' });
+        chunks.push(c);
+      }
+    } catch (e) {
+      return json(res, 400, { ok: false, error: '读取上传内容失败：' + String((e && e.message) || e) });
+    }
+    const zipBuf = Buffer.concat(chunks);
+    const pngs = unzipStore(zipBuf);
+    if (!pngs.length) return json(res, 400, { ok: false, error: '压缩包里没找到 PNG 帧' });
+    const id = crypto.randomUUID();
+    const dir = path.join(WORK, id);
+    try {
+      await fs.mkdir(dir, { recursive: true });
+      const outFile = path.join(dir, 'alpha.mov');
+      // 帧率用 query 传，不用自定义头——自定义头会触发浏览器预检，
+      // 而 CORS 白名单里只有 Content-Type，多一个头就会被挡在门外。
+      const fps = Number(new URL(req.url, 'http://127.0.0.1').searchParams.get('fps')) || 60;
+      const count = await framesToProRes(pngs, outFile, fps);
+      const st = await fs.stat(outFile);
+      jobs.set(id, { status: 'done', progress: 100, message: '已完成', file: outFile, kind: 'prores' });
+      console.log('[ProRes] ' + count + ' 帧 → ' + (st.size / 1048576).toFixed(1) + ' MB');
+      return json(res, 200, { ok: true, id, url: '/api/file/' + id + '.mov', frames: count, bytes: st.size });
+    } catch (e) {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+      return json(res, 500, { ok: false, error: String((e && e.message) || e).slice(0, 300) });
+    }
+  }
+
   if (url.startsWith('/api/job/')) {
     const id = url.slice('/api/job/'.length);
     const job = jobs.get(id);
@@ -783,7 +868,9 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.startsWith('/api/file/')) {
-    const id = url.slice('/api/file/'.length).replace(/\.mp4$/, '');
+    const raw = url.slice('/api/file/'.length);
+    const isMov = /\.mov$/i.test(raw);
+    const id = raw.replace(/\.(mp4|mov)$/i, '');
     const job = jobs.get(id);
     if (!job || job.status !== 'done' || !job.file) return json(res, 404, { ok: false, error: '文件还没有生成' });
     // 成片可能已被历史清理删掉（或用户手动删了临时目录）。
@@ -792,7 +879,10 @@ const server = http.createServer(async (req, res) => {
     let buf;
     try { buf = await fs.readFile(job.file); }
     catch (e) { return json(res, 500, { ok: false, error: '读取成片失败：' + String((e && e.message) || e) }); }
-    res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': buf.length, 'Cache-Control': 'no-store' });
+    res.writeHead(200, {
+      'Content-Type': isMov ? 'video/quicktime' : 'video/mp4',
+      'Content-Length': buf.length, 'Cache-Control': 'no-store',
+    });
     return res.end(buf);
   }
   json(res, 404, { ok: false, error: '不支持该接口' });

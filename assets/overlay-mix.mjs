@@ -102,6 +102,17 @@ export async function mixOverlays(opts) {
     await page.goto(`http://127.0.0.1:${port}/assets/overlay-frame.html`);
     await page.evaluate(async () => await window.CONSUMER_READY);
 
+    // 先把全局样式传过去（文字色、动画速度），保证叠出来的画面和网页预览一致
+    await page.evaluate(
+      st => window.setStyle(st),
+      {
+        ink: (opts.project && opts.project.inkColor) || null,
+        animSpeed: (opts.project && opts.project.animSpeed) || 1,
+        fxScale: (opts.project && opts.project.fxScale) || 1,
+        font: (opts.project && opts.project.font) || null,
+      },
+    );
+
     const setRes = await page.evaluate(list => window.setCards(list),
       cards.map(c => ({ kind: c.kind, start: c.start, end: c.end, params: c.params || {} })));
     // 一张都认不出来时不要抛错——没什么可叠而已，原样返回让上层照常用原片。
